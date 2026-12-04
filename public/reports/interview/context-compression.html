@@ -1,0 +1,1020 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- 搜索结果跳到知识库里带侧栏的条目页,而不是这份裸 HTML -->
+<meta data-pagefind-meta="url[content]" content="/interview/agent/context-compression/">
+<meta name="description" content="Agent 上下文压缩机制（Context Compression / Compaction）八股：为什么 1M 窗口仍需压缩、Token 膨胀构成与 Context Rot；L0 源头减负 → L1 外科剪枝（Observation Masking / clear_tool_uses / microcompact）→ L2 结构化增量摘要 → L3 外置交接与服务端压缩的四层漏斗；硬压缩（LLMLingua/LLMLingua-2）、软压缩（AutoCompressor）与 KV 淘汰的边界；高水位线触发、锯齿波策略与 KV Prefix Cache 博弈；Claude Code、Anthropic Context Editing、OpenAI Responses /compact 与 Factory.ai 实现对比；五大失真模式与探针评测。配锯齿波缓存成本实验与多轮压缩保真度实验，附高频追问与答题模板。">
+<style>
+:root{color-scheme:light;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+body{margin:0}
+img{max-width:100%}
+[hidden]{display:none!important}
+</style>
+<title>Agent 上下文压缩机制：剪枝、Compaction 与缓存博弈</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: 与其他八股页同一套规格书式单栏长文 */
+:root{
+  --bg:#EFF2F4; --surface:#FFFFFF; --surface-2:#F7F9FA;
+  --ink:#16212B; --muted:#5B6873; --line:#D3DAE0; --line-strong:#9AA6B0;
+  --seq:#2F5FD0; --seq-bg:#E3EBFB;
+  --tok:#0C8578; --tok-bg:#DBF1ED;
+  --pos:#2E7D32; --pos-bg:#E3F2E4;
+  --neg:#C2412D; --neg-bg:#FBE7E3;
+  --warn:#B0731A; --warn-bg:#F7EBD6;
+  --norm-bg:#EAEEF1;
+  --display:"Noto Serif SC","Songti SC",serif;
+  --sans:-apple-system,"PingFang SC","Hiragino Sans GB","Noto Sans SC","Microsoft YaHei",system-ui,sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#0F151B; --surface:#172029; --surface-2:#1B2530;
+  --ink:#E2E8ED; --muted:#94A2AE; --line:#2B3742; --line-strong:#536271;
+  --seq:#86A7F4; --seq-bg:#1C2A47;
+  --tok:#4CC6B6; --tok-bg:#11332F;
+  --pos:#6FCF7A; --pos-bg:#16301A;
+  --neg:#FF8A73; --neg-bg:#3B1E18;
+  --warn:#E2A851; --warn-bg:#382A13;
+  --norm-bg:#212C37;
+  color-scheme:dark;
+}}
+:root[data-theme="dark"]{
+  --bg:#0F151B; --surface:#172029; --surface-2:#1B2530;
+  --ink:#E2E8ED; --muted:#94A2AE; --line:#2B3742; --line-strong:#536271;
+  --seq:#86A7F4; --seq-bg:#1C2A47;
+  --tok:#4CC6B6; --tok-bg:#11332F;
+  --pos:#6FCF7A; --pos-bg:#16301A;
+  --neg:#FF8A73; --neg-bg:#3B1E18;
+  --warn:#E2A851; --warn-bg:#382A13;
+  --norm-bg:#212C37;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:15.5px;line-height:1.75}
+.wrap{max-width:1040px;margin:0 auto;padding-block:40px 80px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:flex;flex-direction:column;gap:56px}
+h1,h2,h3{font-family:var(--display);text-wrap:balance;margin:0;line-height:1.3}
+h1{font-size:clamp(28px,5vw,44px);font-weight:900;letter-spacing:.01em}
+h2{font-size:clamp(22px,3.2vw,28px);font-weight:900}
+h3{font-size:19px;font-weight:600}
+p{margin:0;max-width:68ch}
+code,.mono{font-family:var(--mono);font-size:.9em}
+a{color:var(--seq)}
+a:focus-visible,summary:focus-visible{outline:2px solid var(--seq);outline-offset:3px;border-radius:4px}
+.eyebrow{font-family:var(--mono);font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.stack{display:flex;flex-direction:column;gap:16px}
+.sec-head{display:flex;flex-direction:column;gap:6px;border-top:2px solid var(--ink);padding-top:14px}
+
+header{display:flex;flex-direction:column;gap:18px}
+.lede{font-size:17px;color:var(--muted);max-width:62ch}
+.toc{display:flex;flex-wrap:wrap;gap:8px}
+.toc a{font-size:13.5px;text-decoration:none;color:var(--ink);border:1px solid var(--line);background:var(--surface);padding:4px 12px;border-radius:999px}
+.toc a:hover{border-color:var(--ink)}
+
+.recite{background:var(--surface);border:1px solid var(--line);border-left:4px solid var(--ink);padding:20px 22px;display:flex;flex-direction:column;gap:12px}
+.recite p{max-width:none}
+mark{background:var(--warn-bg);color:inherit;padding:0 3px;border-radius:3px}
+
+figure{margin:0;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:12px}
+.scroll{overflow-x:auto}
+.dg{display:block;width:100%;min-width:760px;height:auto}
+figcaption{font-size:13.5px;color:var(--muted)}
+.dg text{fill:var(--ink);font-family:var(--sans);font-size:12.5px}
+.dg .c{text-anchor:middle;dominant-baseline:central}
+.dg .s{font-size:11.5px;fill:var(--muted)}
+.dg .h{font-weight:700;font-size:13.5px}
+.dg .m{font-family:var(--mono);font-size:11.5px}
+.dg rect{stroke-width:1.2}
+.b-io{fill:var(--surface);stroke:var(--ink)}
+.b-seq{fill:var(--seq-bg);stroke:var(--seq)}
+.b-tok{fill:var(--tok-bg);stroke:var(--tok)}
+.b-pos{fill:var(--pos-bg);stroke:var(--pos)}
+.b-neg{fill:var(--neg-bg);stroke:var(--neg)}
+.b-ref{fill:var(--warn-bg);stroke:var(--warn)}
+.panel{fill:var(--surface-2);stroke:var(--line)}
+.ln{stroke:var(--muted);stroke-width:1.3;fill:none}
+.ln-seq{stroke:var(--seq);stroke-width:1.6;fill:none}
+.ln-tok{stroke:var(--tok);stroke-width:1.6;fill:none}
+.ln-warn{stroke:var(--warn);stroke-width:1.5;fill:none;stroke-dasharray:5 3}
+.arr{marker-end:url(#ah)}
+.arr-seq{marker-end:url(#ah-seq)}
+.arr-tok{marker-end:url(#ah-tok)}
+.ahp{fill:var(--muted)}
+.dg .gd{stroke:var(--line-strong);stroke-width:1;stroke-dasharray:3 3}
+.dg .ax{stroke:var(--ink);stroke-width:1.2}
+
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.pt{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px 18px;display:flex;flex-direction:column;gap:8px;min-width:0}
+.pt h3{font-family:var(--sans);font-size:15.5px;font-weight:700;display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0}
+.pt p,.pt li{font-size:14.5px;line-height:1.7}
+.pt ul{margin:0;padding-left:1.2em;display:flex;flex-direction:column;gap:4px}
+.chip{font-family:var(--mono);font-size:11px;font-weight:600;padding:1px 7px;border-radius:4px;border:1px solid;letter-spacing:.03em}
+.chip.seq{color:var(--seq);border-color:var(--seq);background:var(--seq-bg)}
+.chip.tok{color:var(--tok);border-color:var(--tok);background:var(--tok-bg)}
+.chip.pos{color:var(--pos);border-color:var(--pos);background:var(--pos-bg)}
+.chip.neg{color:var(--neg);border-color:var(--neg);background:var(--neg-bg)}
+.chip.warn{color:var(--warn);border-color:var(--warn);background:var(--warn-bg)}
+.note{font-size:14px;color:var(--muted);border:1px dashed var(--line-strong);border-radius:8px;padding:12px 14px;max-width:none}
+
+.scroll,.tbl,.fo{position:relative}
+.fo{width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;text-align:center;font-family:var(--sans);font-size:12.5px;line-height:1.28;color:var(--ink);padding:4px 8px}
+.fo .fs,.fo.fs{font-size:11.5px;color:var(--muted)}
+.formula{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:14px 18px;overflow-x:auto;font-family:var(--mono);font-size:14px;line-height:1.8;text-align:center}
+.formula .eq-main{font-size:15.5px;font-weight:600;color:var(--ink)}
+.formula .eq-sub{font-size:12.5px;color:var(--muted);margin-top:4px}
+
+.terms{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.term{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:12px 16px;display:flex;flex-direction:column;gap:4px;min-width:0}
+.term .k{font-family:var(--mono);font-size:12px;color:var(--muted)}
+.term p{font-size:14.5px}
+pre{margin:0;font-family:var(--mono);font-size:12.5px;line-height:1.6;background:var(--surface-2);border:1px solid var(--line);border-radius:8px;padding:12px 14px;overflow-x:auto}
+pre .cm{color:var(--muted)}
+
+.tbl{overflow-x:auto;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+table{border-collapse:collapse;width:100%;min-width:680px;font-size:13.5px;line-height:1.55}
+th,td{text-align:left;vertical-align:top;padding:9px 12px;border-bottom:1px solid var(--line)}
+thead th{font-family:var(--mono);font-size:12px;font-weight:600;letter-spacing:.04em;color:var(--muted);background:var(--surface-2)}
+tbody th{font-weight:700;white-space:nowrap}
+tr:last-child th,tr:last-child td{border-bottom:0}
+td.num,th.num{font-family:var(--mono);font-variant-numeric:tabular-nums;text-align:right}
+.posv{color:var(--pos);font-weight:600}
+.negv{color:var(--neg);font-weight:600}
+.warnv{color:var(--warn);font-weight:600}
+
+/* stacked bar */
+.sbar-wrap{display:flex;flex-direction:column;gap:10px;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px}
+.sbar{display:flex;height:28px;border:1px solid var(--line-strong);border-radius:6px;overflow:hidden;background:var(--surface-2)}
+.sbar span{display:flex;align-items:center;justify-content:center;font-family:var(--mono);font-size:11.5px;font-weight:600;color:#fff;white-space:nowrap;overflow:hidden}
+.s-sys{background:var(--seq)} .s-chat{background:var(--pos)} .s-think{background:var(--warn)} .s-tool{background:var(--neg)}
+
+/* lab */
+.lab{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:18px;display:flex;flex-direction:column;gap:16px}
+.lab h3{font-family:var(--sans);font-size:15.5px;font-weight:700}
+.row{display:flex;flex-wrap:wrap;gap:12px 18px;align-items:flex-end}
+.fld{display:flex;flex-direction:column;gap:3px;font-family:var(--mono);font-size:11.5px;color:var(--muted)}
+.fld input[type=range]{width:170px;max-width:70vw}
+.fld select{font:inherit;font-family:var(--mono);font-size:13px;padding:4px 8px;border:1px solid var(--line-strong);border-radius:6px;background:var(--surface-2);color:var(--ink)}
+input:focus-visible,select:focus-visible{outline:2px solid var(--seq);outline-offset:1px}
+.chk{display:flex;gap:6px;align-items:center;font-size:13.5px;cursor:pointer}
+.seg{display:flex;gap:6px;flex-wrap:wrap}
+.seg button[aria-pressed=true]{border-color:var(--ink);background:var(--surface-2);font-weight:700}
+.mbar{display:flex;height:14px;border:1px solid var(--line-strong);border-radius:4px;overflow:hidden;background:var(--surface-2);min-width:90px}
+.mbar span{display:block;height:100%}
+.mw{background:var(--seq)} .mk{background:var(--tok)} .mp{background:var(--pos)} .mo{background:var(--neg)} .mwarn{background:var(--warn)}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:12.5px;color:var(--muted)}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px;border:1px solid var(--line-strong)}
+.verdict{font-size:14px;border-left:3px solid var(--warn);padding:8px 12px;background:var(--warn-bg);border-radius:0 6px 6px 0}
+.kpi-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.kpi{background:var(--surface-2);border:1px solid var(--line);border-radius:8px;padding:10px 12px;display:flex;flex-direction:column;gap:2px}
+.kpi .kl{font-family:var(--mono);font-size:11px;color:var(--muted)}
+.kpi .kv{font-family:var(--mono);font-size:18px;font-weight:600;font-variant-numeric:tabular-nums}
+.kpi .ks{font-size:12px;color:var(--muted)}
+
+.qa{display:flex;flex-direction:column;gap:10px}
+details{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:0 18px}
+summary{cursor:pointer;padding:14px 0;font-weight:700;font-size:15px;list-style:none;display:flex;gap:10px}
+summary::-webkit-details-marker{display:none}
+summary::before{content:"+";font-family:var(--mono);color:var(--muted);width:14px;flex:none}
+details[open] summary::before{content:"−"}
+details .ans{padding:0 0 16px 24px;display:flex;flex-direction:column;gap:8px;font-size:14.5px}
+.tools{display:flex;gap:8px;flex-wrap:wrap}
+button{font:inherit;font-size:13px;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);padding:5px 12px;border-radius:6px;cursor:pointer}
+button:hover{border-color:var(--ink)}
+button:focus-visible{outline:2px solid var(--seq);outline-offset:2px}
+button:disabled{opacity:.45;cursor:default}
+
+ol.tpl{margin:0;padding-left:1.4em;display:flex;flex-direction:column;gap:8px;max-width:72ch}
+ol.tpl b{font-weight:700}
+.src{font-size:13px;color:var(--muted)}
+.src ul{margin:6px 0 0;padding-left:1.2em}
+
+@media (max-width:760px){
+  .grid2,.grid3,.terms{grid-template-columns:1fr}
+  .kpi-row{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+html{scroll-behavior:smooth}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+p code,li code,td code,.ans code,summary code,figcaption code{overflow-wrap:anywhere}
+</style>
+</head>
+<body data-pagefind-body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ahp"/></marker>
+    <marker id="ah-seq" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--seq)"/></marker>
+    <marker id="ah-tok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--tok)"/></marker>
+  </defs>
+</svg>
+
+<div class="wrap">
+
+<header>
+  <div class="eyebrow">大模型面试八股 · Agent 篇</div>
+  <h1>Agent 上下文压缩机制：剪枝、Compaction 与缓存博弈</h1>
+  <p class="lede">长程 Agent 跑上三五十步，工具返回、搜索结果与推理轨迹很快把上下文推向极限；但压缩绝不只是“快超长时让模型写一段总结”。压早了浪费算力、每轮微剪会击穿 KV Prefix Cache、自由摘要会把精确路径和历史失败教训压丢、截断位置不对还会直接触发 API 400。本文系统拆解 Agent 压缩的四层漏斗（源头减负 → 外科剪枝 → 结构化增量 Compaction → 外置交接/服务端原生压缩）、算法谱系（Observation Masking / 增量摘要 / LLMLingua / 软压缩 / KV 淘汰）、高水位线与锯齿波缓存博弈、Claude Code / Anthropic / OpenAI / Factory 的真实工程实现，以及五大失真模式与探针评测，配两个可交互实验。</p>
+  <nav class="toc" aria-label="目录">
+    <a href="#recite">背诵版</a><a href="#why">为何要压</a><a href="#layers">四层漏斗</a><a href="#taxonomy">算法谱系</a><a href="#trigger">触发与缓存博弈</a><a href="#lab1">锯齿波实验</a><a href="#industry">一线工业实现</a><a href="#fidelity">失真与评测</a><a href="#lab2">保真度实验</a><a href="#design">生产代码骨架</a><a href="#qa">高频追问</a><a href="#tpl">答题模板</a>
+  </nav>
+</header>
+
+<section id="recite" class="stack">
+  <div class="sec-head"><span class="eyebrow">先给结论</span><h2>30 秒背诵版</h2></div>
+  <div class="recite">
+    <p><b>为什么要压缩</b>：一个跑 40 步的 Agent 会话里，<b>70%–85% 的 token 是工具返回和中间思考块</b>而非人机对话。即使标称窗口有 1M，有效推理净空通常远小于标称值（过长会引发 Context Rot、循环重试与 O(N²) 累计输入账单）。压缩的目标是在<b>不丢关键决策和精确符号</b>的前提下，用最低缓存损耗换回干净的推理空间。</p>
+    <p><b>四层渐进式压缩漏斗（核心框架）</b>：成熟 Agent 不会一上来就做有损摘要，而是分层递进——<b>L0 源头减负</b>（单条超大工具输出当场截断并落盘只留路径、MCP 延迟加载、子 Agent 隔离脏探索）；<b>L1 外科剪枝</b>（不调模型，按时间把旧的 <code>tool_result</code> 折叠成短占位符——即 <b>Observation Masking</b>，以及清理旧轮次 <code>thinking</code> 块，如 Anthropic <code>clear_tool_uses</code> / Claude Code <code>microcompact</code>）；<b>L2 结构化 Compaction</b>（触及高水位线时，把前段历史合入带固定锚点的结构化账本，保留尾部 N 轮完整原文，优先用<b>增量锚定更新</b>而非反复重写旧摘要）；<b>L3 状态落盘交接 / 服务端原生压缩</b>（把进度写进文件开新会话，或用 OpenAI <code>/responses/compact</code> 生成紧凑状态块）。</p>
+    <p><b>三个最容易被问倒的工程细节</b>：① <b>KV Prefix Cache 锯齿波法则</b>：每轮修剪头部会彻底击穿前缀缓存导致输入变贵数倍，生产上通常“平时只追加 + 高水位线（如 80%）一次性大压到 25%–35%”；② <b>原子事务边界</b>：裁剪切点绝不能落在 <code>tool_call</code> 与 <code>tool_result</code> 之间，否则直接 API 400；③ <b>防失真</b>：精确文件路径/报错码、负向约束、以及“已试过的死胡同”必须单独锚定，防止复印机式多轮漂移。</p>
+  </div>
+</section>
+
+<section id="why" class="stack">
+  <div class="sec-head"><span class="eyebrow">问题本质</span><h2>Token 膨胀的真相与“标称窗口 vs 有效窗口”</h2></div>
+  <p>在普通聊天机器人里，40 轮对话可能只有 10k token；但在 Coding Agent 或 Deep Research Agent 里，读 5 个大文件、跑 3 次 pytest 报错、抓 4 个网页，上下文就能轻松突破 120k。拆开真实 Agent 会话的 token 构成，会发现极度不均衡：</p>
+
+  <div class="sbar-wrap">
+    <div style="display:flex;justify-content:space-between;font-size:13px;color:var(--muted)">
+      <span>典型 40 步 Coding Agent 原始上下文构成示意（~130k tokens）</span>
+      <span class="mono">高噪音占比 > 78%</span>
+    </div>
+    <div class="sbar" role="img" aria-label="系统提示与工具定义占 10%，人机对话文本占 12%，历史思考块占 14%，工具返回载荷占 64%">
+      <span class="s-sys" style="width:10%">Sys 10%</span>
+      <span class="s-chat" style="width:12%">对话 12%</span>
+      <span class="s-think" style="width:14%">Thinking 14%</span>
+      <span class="s-tool" style="width:64%">Tool Results（读文件 / grep / 报错日志）64%</span>
+    </div>
+    <div class="legend">
+      <span><i style="background:var(--seq)"></i>静态系统提示 + 工具定义（可常驻缓存）</span>
+      <span><i style="background:var(--pos)"></i>用户需求 + 助手决策原文（高信号）</span>
+      <span><i style="background:var(--warn)"></i>历史推理思考块（过几轮价值急降）</span>
+      <span><i style="background:var(--neg)"></i>工具返回原始载荷（体积最大、衰减最快）</span>
+    </div>
+  </div>
+
+  <div class="formula">
+    <div class="eq-main">无压缩 N 轮累计输入成本 ≈ N · P<sub>0</sub> + ½ · N(N + 1) · Δt &nbsp;=&nbsp; O(N²)</div>
+    <div class="eq-sub">其中 P<sub>0</sub> 为静态前缀，Δt 为每轮新增平均 token。跑 50 轮且 Δt = 3k 时，单次会话累计送入模型的总 token 高达 ~3.8M（即便有 90% 缓存命中，长尾 TTFT 和显存依然不可承受）。</div>
+  </div>
+
+  <div class="grid2">
+    <div class="pt">
+      <h3>为什么 1M 窗口也要提前在 200k–400k 压缩？</h3>
+      <p><b>标称上下文（Advertised Context）≠ 有效推理窗口（Effective Context）</b>。随着长度拉大，注意力分布变平、过期的报错栈和废弃方案形成强干扰（Context Rot）：模型更容易无视早期约束、反复调用刚跑过的命令，或陷入死循环。因此一线 Coding Agent（如 Claude Code 在 1M 模型上的自动压缩策略）会主动在远低于物理上限处保留充足的“推理净空（Reasoning Headspace）”。</p>
+    </div>
+    <div class="pt">
+      <h3>压缩与 Memory（记忆）的分工边界</h3>
+      <p>两者紧密协作但解决不同问题：<b>Memory</b> 管的是“跨会话沉淀什么、怎么更新冲突与召回”；<b>Compression / Compaction</b> 管的是“<b>当前这一个执行窗口</b>里，如何把历史轨迹瘦身，同时维持连续推理不掉线”。压缩经常是记忆写入的触发点——在压缩旧上下文前，先把值得跨会话保留的事实/教训刷入长期记忆或磁盘文件。</p>
+    </div>
+  </div>
+</section>
+
+<section id="layers" class="stack">
+  <div class="sec-head"><span class="eyebrow">核心架构</span><h2>工业界标准：四层渐进式压缩漏斗（L0 → L3）</h2></div>
+  <p>最忌讳的设计是“平时什么都不管，撞到 95% 窗口时让模型一把全总结”。生产级 Agent 的压缩是一套<b>按代价从低到高、按信息损失从小到大</b>逐级兜底的四层漏斗：</p>
+
+  <figure>
+    <div class="scroll">
+      <svg class="dg" viewBox="0 0 960 360" role="img" aria-label="Agent 四层压缩漏斗：L0 源头减负、L1 外科剪枝、L2 结构化增量 Compaction、L3 状态落盘与原生压缩">
+        <rect class="b-pos" x="20" y="16" width="920" height="70" rx="8"/>
+        <foreignObject x="20" y="16" width="920" height="70"><div class="fo">
+          <span><b>L0 源头治理（入窗前减负 · 零模型成本 · 信息可回查）</b></span>
+          <span class="fs">单条超大工具输出头尾截取 + 原文落盘只留路径 · MCP 工具延迟加载（Deferred Loading）· 脏探索交给子 Agent 隔离只回传结论</span>
+        </div></foreignObject>
+
+        <line class="ln arr" x1="480" y1="86" x2="480" y2="104"/>
+
+        <rect class="b-tok" x="65" y="106" width="830" height="70" rx="8"/>
+        <foreignObject x="65" y="106" width="830" height="70"><div class="fo">
+          <span><b>L1 外科剪枝（准无损 · 不调 LLM 摘要 · 保留全部用户/助手原文）</b></span>
+          <span class="fs">Observation Masking（旧轮次 tool_result 折叠为短占位符）· 清理旧 Extended Thinking 块 · Anthropic <code>clear_tool_uses</code> / Claude Code <code>microcompact</code></span>
+        </div></foreignObject>
+
+        <line class="ln arr" x1="480" y1="176" x2="480" y2="194"/>
+
+        <rect class="b-seq" x="115" y="196" width="730" height="72" rx="8"/>
+        <foreignObject x="115" y="196" width="730" height="72"><div class="fo">
+          <span><b>L2 结构化 Compaction（有损摘要 · 高水位线触发 · 保留尾部 N 轮）</b></span>
+          <span class="fs">达到 75%–85% 高水位线时，按固定 Schema（目标/约束/文件/决策/死胡同/待办）做<b>增量锚定合并</b>，释放 50%–65% 空间</span>
+        </div></foreignObject>
+
+        <line class="ln arr" x1="480" y1="268" x2="480" y2="286"/>
+
+        <rect class="b-ref" x="175" y="288" width="610" height="60" rx="8"/>
+        <foreignObject x="175" y="288" width="610" height="60"><div class="fo">
+          <span><b>L3 外置交接与服务端原生压缩（超长程兜底）</b></span>
+          <span class="fs">核心状态写磁盘（<code>PROGRESS.md</code> / Git）开新窗口（Rollover）· 或调用 OpenAI <code>/responses/compact</code> 生成紧凑加密块</span>
+        </div></foreignObject>
+      </svg>
+    </div>
+    <figcaption>越往上代价越低、失真越小。把 L0 和 L1 做好，往往能把真正有损的 L2 摘要推迟 2–4 倍的轮数，同时大幅降低“摘要的摘要”漂移风险。</figcaption>
+  </figure>
+
+  <div class="grid2">
+    <div class="pt">
+      <h3>为什么 L0（源头治理）最容易被忽略？</h3>
+      <p>很多团队花大力气调摘要提示词，却放任一次 <code>cat package-lock.json</code> 或 <code>pytest -vv</code> 把 4 万 token 原样灌进消息历史。只要单条输出超过阈值（如 2k–4k token），harness 就应该<b>立刻写进临时文件，上下文里只放头尾各 30 行 + 文件路径 + 总行数</b>，让模型按需 <code>grep</code> 或分段读取。</p>
+    </div>
+    <div class="pt">
+      <h3>为什么 L1（Observation Masking）性价比极高？</h3>
+      <p>Agent 第 3 步读完文件 A 并据此在第 4 步做出了正确分析，到第 20 步时，第 3 步那 8000 token 的文件原文已经完成使命，但第 4 步助手写下的分析结论依然重要。<b>Observation Masking 只把旧的 <code>tool_result</code> 替换为占位符，不动任何 <code>user</code> 和 <code>assistant</code> 消息</b>——零 LLM 摘要成本、零摘要幻觉，瞬间削掉一半以上 token。</p>
+    </div>
+  </div>
+</section>
+
+<section id="taxonomy" class="stack">
+  <div class="sec-head"><span class="eyebrow">技术谱系</span><h2>压缩算法全景：从工程剪枝到 Prompt / KV 压缩</h2></div>
+  <p>面试问“大模型上下文压缩有哪些方法”，高分回答应该把<b>应用/Agent 工程层</b>和<b>算法/推理底层</b>放在一张全景图里，说清每种方法在真实 Agent 里的适用边界（尤其是为什么很多论文里的 token pruning 方法在 Coding Agent 里很少直接用）。</p>
+
+  <div class="tbl"><table style="min-width:800px">
+    <thead><tr><th>流派</th><th>代表方法</th><th>核心原理</th><th>对 KV Cache 影响</th><th>Agent 场景适用性与局限</th></tr></thead>
+    <tbody>
+      <tr>
+        <th>1. 简单截断<br>Truncation</th>
+        <td>FIFO 滑动窗口 / Middle-out</td>
+        <td>超出预算直接丢弃最早（或中间）消息</td>
+        <td class="negv">极差（每轮删头=全 Miss）</td>
+        <td>容易直接切丢开头的系统需求与约束，生产级长程 Agent 基本淘汰</td>
+      </tr>
+      <tr>
+        <th>2. 外科剪枝<br>Observation Masking</th>
+        <td>JetBrains Masking / Anthropic <code>clear_tool_uses</code> / <code>microcompact</code></td>
+        <td>只将 N 轮之前的 <code>tool_result</code> 与 <code>thinking</code> 替换为短占位符，保留意图与决策原文</td>
+        <td class="warnv">中等（若批处理触发则可控）</td>
+        <td><b>Agent 性价比之王</b>：JetBrains 实证显示可砍 50%+ 成本且多数任务不输 LLM 摘要；局限是极长对话最终仍需 L2 兜底</td>
+      </tr>
+      <tr>
+        <th>3. 自由重写摘要<br>Naive Summarization</th>
+        <td>全量重总结 / <code>ConversationSummaryMemory</code></td>
+        <td>每超阈值把旧摘要 + 新历史一起重喂给 LLM 写一段新总结</td>
+        <td class="posv">良好（高水位触发一次失效）</td>
+        <td>连续压 3 次以上出现严重“复印机退化”，易丢精确路径、变量名与负向约束</td>
+      </tr>
+      <tr>
+        <th>4. 结构化增量摘要<br>Anchored Compaction</th>
+        <td>Factory.ai 增量账本 / Claude Code <code>/compact</code></td>
+        <td>固定分区 Schema，仅将新滑出的区间<b>增量合并</b>进已有账本，并保留尾部原文窗口</td>
+        <td class="posv">优秀（配合锯齿波高命中）</td>
+        <td><b>当前生产首选 L2 方案</b>：精确标识符与死胡同留存率显著高于自由摘要</td>
+      </tr>
+      <tr>
+        <th>5. 硬 Token 压缩<br>Hard Prompt Pruning</th>
+        <td><b>LLMLingua</b>（困惑度删词）<br><b>LLMLingua-2</b>（双向编码器蒸馏分类）</td>
+        <td>用小模型计算每个 token 信息熵/重要性，直接删掉冗余词，输出仍是可读文本（兼容黑盒 API）</td>
+        <td class="negv">较差（改写中间文本破坏前缀）</td>
+        <td><b>适合压缩冗长自然语言 RAG 段落</b>；<b>不适合直接压代码、JSON、日志</b>（删错一个符号或变量名就破坏语法和精确匹配）</td>
+      </tr>
+      <tr>
+        <th>6. 软向量压缩<br>Soft Compression</th>
+        <td>AutoCompressor / Gist Tokens / ICAE</td>
+        <td>把长段落编码压缩为少量连续潜向量（summary tokens），拼入模型 embedding 空间</td>
+        <td class="warnv">依赖特定实现</td>
+        <td>理论压缩比极高（10×–30×），但必须白盒/微调底座模型，无法直接用于闭源 API，工程落地少</td>
+      </tr>
+      <tr>
+        <th>7. 推理层 KV 淘汰<br>KV Cache Eviction</th>
+        <td>StreamingLLM（Attention Sink）/ H2O / SnapKV</td>
+        <td>推理引擎内部按注意力分数淘汰低权重历史 KV，不改应用层文本</td>
+        <td class="posv">引擎原生优化</td>
+        <td>属于 Infra 层显存优化（见 Infra 专栏），对闭源 API 不可见；私有化部署时可与上层 Compaction 叠加</td>
+      </tr>
+    </tbody>
+  </table></div>
+
+  <h3>结构化增量摘要（Anchored Compaction）必须守住哪 6 个字段？</h3>
+  <p>Factory.ai 在真实工程会话的评测中发现，自由散文总结最容易丢的是<b>精确产物名（文件路径、函数名）</b>和<b>历史决策理由</b>。生产级 Compaction Prompt 应该强制输出固定分区账本：</p>
+  <div class="grid3">
+    <div class="pt"><h3>1. 任务目标与硬约束</h3><p>用户最初诉求 + 所有明确禁止事项（如“不能改对外接口”“只用标准库”），每次增量合并只增改不随意删。</p></div>
+    <div class="pt"><h3>2. 精确文件与符号清单</h3><p>已读、已改、待改的完整相对路径、关键函数/类名、行号与核心报错原句（禁止泛化成“改了某个文件”）。</p></div>
+    <div class="pt"><h3>3. 关键决策与理由</h3><p>为什么选方案 B 而不是方案 A，记录背后的约束依据，防止压缩后模型推翻已达成一致的设计。</p></div>
+    <div class="pt"><h3>4. 失败尝试与死胡同</h3><p>明确列出试过且报错/无效的命令、参数或思路，防止模型失忆后重新踩同一个坑。</p></div>
+    <div class="pt"><h3>5. 当前验证状态</h3><p>哪些测试/构建已通过、哪些仍失败、最新一次执行的真实输出是什么，杜绝“脑补已经做完”。</p></div>
+    <div class="pt"><h3>6. 未完成项与下一步</h3><p>清晰列出剩余 TODO 队列与紧接着要做的第一个动作，让压缩后的模型无缝衔接，避免过早宣布结束。</p></div>
+  </div>
+</section>
+
+<section id="trigger" class="stack">
+  <div class="sec-head"><span class="eyebrow">系统工程 · 关键博弈</span><h2>触发策略、锯齿波与 KV Prefix Cache 联动</h2></div>
+  <p>很多人以为“上下文保持得越短越省钱”。在支持 <b>Prompt Caching（KV Prefix Cache）</b> 的现代推理体系下，这个直觉常常是<b>完全反过来的</b>。</p>
+
+  <div class="grid2">
+    <div class="pt">
+      <h3>为什么“每轮微裁剪”反而可能贵 3–5 倍？</h3>
+      <p>Prefix Cache 要求从第 1 个 token 到断点位置<b>逐字节完全一致</b>，命中后输入计费通常只有原价的 <b>10%</b>（部分厂商 25%–50%）。</p>
+      <ul>
+        <li>如果你每轮都删掉最老的一条消息或微调历史中间某条 <code>tool_result</code>，改动点之后的所有 token <b>每轮都会 Cache Miss</b>，全部按 1.0× 原价重新 prefill。</li>
+        <li>如果你平时<b>严格只往尾部追加</b>，攒到高水位线（如 80%）才<b>一次性大压到低水位线（如 25%–30%）</b>，虽然压缩那一轮有一次 Miss，但接下来 15–30 轮全都是 90%+ 的 Cache Hit！</li>
+      </ul>
+    </div>
+    <div class="pt">
+      <h3>锯齿波（Sawtooth）的上下水位怎么定？</h3>
+      <ul>
+        <li><b>高水位线（Trigger，如 75%–85% 有效窗口）</b>：必须预留 <code>max_output_tokens</code> + 摘要调用本身所需 buffer，绝不能等撞到 100% 才反应。</li>
+        <li><b>低水位线（Target，压完剩 25%–35%）</b>：<b>千万别压得太浅</b>（比如 85% 压到 70%）。压得太浅会导致跑 3 轮就再次触顶，陷入“高频压缩 → 高频击穿缓存 → 高频摘要失真”的恶性循环。</li>
+        <li><b>最优触发点：阶段边界</b>。若检测到刚完成一个子任务（如检索完准备写代码），即使只到 65% 也可主动做一次干净的阶段压缩，比在 debug 一半时被动打断质量高得多。</li>
+      </ul>
+    </div>
+  </div>
+
+  <h3>压缩切分必须严守的四条“防炸”红线</h3>
+  <div class="terms">
+    <div class="term"><span class="k">红线 1：Atomic Turn（工具调用事务组不可拆散）</span><p>切分点绝不能落在 <code>assistant(tool_calls=[c1, c2])</code> 与其对应的所有 <code>tool(tool_call_id=c1/c2)</code> 之间。必须以完整的“用户发言 → 若干轮完整工具调用闭环 → 助手结论”或单个闭合工具事务作为最小裁剪单元。</p></div>
+    <div class="term"><span class="k">红线 2：Thinking 块与签名完整性</span><p>Anthropic / OpenAI 的推理模型对历史 <code>thinking</code> / <code>reasoning</code> 块有严格校验（带加密签名）。要么按官方 API 策略整体清理旧轮次 thinking，要么保留完整未篡改的原块，禁止手动截断 thinking 文本。</p></div>
+    <div class="term"><span class="k">红线 3：防止单条巨无霸引发“压缩死循环”</span><p>如果最新一轮工具返回本身就有 100k token（被划进“保护的尾部”），压完前段后总长度依然超标，会立刻再次触发压缩导致死循环。必须在 L0 对任何单条输入设硬上限，且尾部保护设 token 预算兜底。</p></div>
+    <div class="term"><span class="k">红线 4：存储与视图分离（Append-Only Log）</span><p>压缩绝不能覆盖底层持久化的完整对话日志（如 LangGraph Checkpointer 或会话 JSONL）。磁盘永远存不可变全量事件流用于审计、回放与重试；压缩只是为每次 LLM 请求动态生成一份 <code>ContextView</code>。</p></div>
+  </div>
+</section>
+
+<section id="lab1" class="stack">
+  <div class="sec-head"><span class="eyebrow">交互实验 1</span><h2>锯齿波压缩与 KV Prefix Cache 成本模拟器</h2></div>
+  <p>对比四种常见压缩节奏在长程 Agent 里的真实账单与缓存表现：<b>每轮微裁剪</b>（保持小窗口但每轮改前缀）、<b>浅度锯齿波</b>（80% 压到 55%）、<b>标准深度锯齿波</b>（80% 压到 25%）、以及<b>两级漏斗</b>（L1 延迟掩码 + 80% 深度 Compaction）。调节有效上限、总轮数、工具输出占比与缓存命中折扣，直观验证“为什么窗口小不一定省钱”。</p>
+
+  <div class="lab">
+    <h3>锯齿波控制台</h3>
+    <div class="seg" id="cStrat" aria-label="压缩节奏策略"></div>
+    <div class="row">
+      <label class="fld">有效窗口上限
+        <select id="cLimit">
+          <option value="64">64k</option>
+          <option value="128" selected>128k</option>
+          <option value="200">200k</option>
+        </select>
+      </label>
+      <label class="fld">执行总轮数：<span id="cTurnsV">50</span> 轮
+        <input type="range" id="cTurns" min="20" max="90" step="5" value="50">
+      </label>
+      <label class="fld">每轮新增均值：<span id="cStepV">3.6</span>k tok
+        <input type="range" id="cStep" min="1.2" max="6.0" step="0.2" value="3.6">
+      </label>
+      <label class="fld">缓存命中折扣
+        <select id="cDisc">
+          <option value="0.1" selected>0.1×（Anthropic / 主流标准）</option>
+          <option value="0.25">0.25×</option>
+          <option value="0.5">0.5×（OpenAI 旧标准）</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="kpi-row">
+      <div class="kpi"><span class="kl">等效计费输入</span><span class="kv" id="ckCost">—</span><span class="ks">含压缩调用本身开销</span></div>
+      <div class="kpi"><span class="kl">KV 缓存命中率</span><span class="kv" id="ckHit">—</span><span class="ks">前缀完全一致的 token 占比</span></div>
+      <div class="kpi"><span class="kl">L2 有损压缩次数</span><span class="kv" id="ckComp">—</span><span class="ks">越少则多轮漂移风险越低</span></div>
+      <div class="kpi"><span class="kl">平均上下文长度</span><span class="kv" id="ckAvg">—</span><span class="ks">反映平均 TTFT 延迟压力</span></div>
+    </div>
+
+    <div class="scroll">
+      <svg id="cPlot" class="dg" viewBox="0 0 920 265" role="img" aria-label="锯齿波上下文长度与 KV Cache 命中曲线"></svg>
+    </div>
+    <div class="legend">
+      <span><i style="background:var(--seq)"></i>当前策略上下文长度</span>
+      <span><i style="background:var(--tok)"></i>本轮命中 KV Cache 的前缀</span>
+      <span><i style="background:var(--warn)"></i>80% 高水位线</span>
+      <span><i style="background:var(--neg)"></i>L2 Compaction 触发点</span>
+    </div>
+
+    <div class="tbl"><table style="min-width:700px">
+      <thead><tr><th>四种节奏横向对比</th><th class="num">原始总输入</th><th class="num">KV 命中率</th><th class="num">等效计费输入</th><th class="num">L2 压缩次数</th><th class="num">平均窗口</th></tr></thead>
+      <tbody id="cCmp"></tbody>
+    </table></div>
+
+    <div class="verdict" id="cVerdict"></div>
+  </div>
+</section>
+
+<section id="industry" class="stack">
+  <div class="sec-head"><span class="eyebrow">真实世界</span><h2>一线产品与大模型 API 的压缩实现（2025–2026）</h2></div>
+  <p>压缩机制正在从“开发者自己在客户端手写总结”演化为<b>“客户端 Harness + 模型厂商原生 Server-side API”双轨协同</b>。面试里能讲出这四套真实设计，含金量极高。</p>
+
+  <div class="tbl"><table style="min-width:800px">
+    <thead><tr><th>产品 / API</th><th>压缩层级与关键原语</th><th>核心设计亮点</th><th>取舍与注意事项</th></tr></thead>
+    <tbody>
+      <tr>
+        <th>Anthropic API<br>Context Editing</th>
+        <td><code>clear_tool_uses_20250919</code><br><code>clear_thinking_20251015</code><br>+ Server-side Compaction</td>
+        <td>服务端按触发阈值自动按时间顺序清理旧的 <code>tool_use</code>/<code>tool_result</code> 对，保留最近 N 组并留下<b>结构化占位符</b>（告诉模型曾调过该工具、结果已清理，防止幻觉重调）；同时支持清理旧思考块</td>
+        <td>需配合 Prompt Caching 策略设计触发阈值，避免过早清理反复打断前缀缓存</td>
+      </tr>
+      <tr>
+        <th>Claude Code<br>Harness</th>
+        <td><code>microcompact</code>（L1）<br>+ <code>autocompact</code>（L2）<br>+ 手动 <code>/compact [focus]</code></td>
+        <td>先靠 <code>microcompact</code> 局部裁剪臃肿的旧工具结果延缓全量摘要；触及有效净空阈值（如 1M 模型也默认提前压缩）触发 <code>autocompact</code>；支持用户带聚焦指令（如“保留数据库迁移细节”）指导压缩</td>
+        <td>配合 <code>CLAUDE.md</code> 与磁盘笔记使用，压缩后重要规则仍稳固在顶层</td>
+      </tr>
+      <tr>
+        <th>OpenAI Responses API<br>&amp; Codex</th>
+        <td><code>/responses/compact</code> 端点<br>+ Codex 多路径 Rollover</td>
+        <td>把历史对话与工具轨迹原生压缩为<b>紧凑加密 Compaction Item</b>，客户端只需把该块作为前缀传入后续请求；减少对纯自然语言提示词工程的依赖，保持模型内部推理连贯性</td>
+        <td>压缩块内容对外部不透明，强绑定 OpenAI 生态，不便于跨模型迁移或人工直接编辑</td>
+      </tr>
+      <tr>
+        <th>Factory.ai<br>Structured Compaction</th>
+        <td>固定分区账本 + <b>增量锚定合并</b> + 尾部原文窗</td>
+        <td>拒绝“反复全量重总结”，强制维护 Session Intent / File Modifications / Decisions / Next Steps 分区，仅将新滑出窗口的片段增量合并进账本；并在真实长会话上做探针评测验证</td>
+        <td>摘要生成提示词与分区 Schema 需随任务类型（Coding vs Research）微调</td>
+      </tr>
+      <tr>
+        <th>LangGraph /<br>通用编排框架</th>
+        <td><code>before_model</code> 压缩中间件 / <code>SummarizationNode</code> + <code>Checkpointer</code></td>
+        <td>天然做到<b>存储与视图分离</b>：Checkpointer 留存完整原始状态树支持时间旅行，中间件只在进入模型前按 token 阈值生成压缩视图</td>
+        <td>裁剪消息时必须用 <code>RemoveMessage</code> 成组移除 <code>tool_call</code> 与 <code>tool_result</code></td>
+      </tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section id="fidelity" class="stack">
+  <div class="sec-head"><span class="eyebrow">质量与验证</span><h2>五大压缩失真模式与探针评测体系</h2></div>
+  <p>压缩做不好，表面上 token 省了一半，实际上 Agent 跑着跑着就开始“失忆、重踩坑、瞎改路径、提前交差”，最终总轮数和成本反而更高。面试要能精准说出这五大失真模式和怎么评测它们。</p>
+
+  <div class="grid2">
+    <div class="pt">
+      <h3>五大经典失败模式</h3>
+      <ul>
+        <li><b>1. 精确符号侵蚀（Identifier Erosion）</b>：文件路径、函数签名、commit SHA、端口号被压成模糊概括（如“改了鉴权配置”），模型下一轮只能重新搜库或靠猜报错。</li>
+        <li><b>2. 多轮复印机漂移（Multi-Cycle Drift）</b>：每压一次信息打 8 折，压 5 次后最早的核心需求只剩 <code>0.8⁵ ≈ 33%</code>。</li>
+        <li><b>3. 死胡同遗忘（Dead-End Amnesia）</b>：只总结“当前正在做 X”，漏记“刚才试过 Y 且因为 Z 报错失败”，模型压完又去重试 Y。</li>
+        <li><b>4. 过早宣布完工（Premature Completion）</b>：摘要写得像结项报告，模型读完误以为任务已经做完了，直接收尾退出。</li>
+        <li><b>5. 负向约束丢失（Negative Constraint Drop）</b>：“不要动线上配置”“禁止引入新依赖”这类禁令最容易在抽象总结中被抹平。</li>
+      </ul>
+    </div>
+    <div class="pt">
+      <h3>探针评测（Probe-based Evaluation）</h3>
+      <p>不能只看“压缩率有多高”，必须把压缩前后放进真实长程会话里做对照评测（如 Factory.ai 的探针框架与 CompAct-Bench）：</p>
+      <ul>
+        <li><b>Recall Probe（事实回忆）</b>：压缩后追问早期某个具体配置值或需求细节。</li>
+        <li><b>Artifact Probe（产物追踪）</b>：追问“刚才修改了哪几个文件的哪几个函数”。</li>
+        <li><b>Decision Probe（决策溯源）</b>：追问“为什么放弃方案 A 而选择方案 B”。</li>
+        <li><b>Continuation Probe（无缝续作）</b>：看压缩后模型是否直接执行正确的下一步，而非重复劳动或提前退出。</li>
+        <li><b>核心组合指标</b>：<b>压缩比</b> × <b>端到端 Solve Rate 变化（Δ）</b> × <b>含缓存总费用（Total Billed Cost）</b>。</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="lab2" class="stack">
+  <div class="sec-head"><span class="eyebrow">交互实验 2</span><h2>多轮压缩信息衰减：自由重写 vs 增量锚定 vs 分层外置</h2></div>
+  <p>假设一个超长任务总共产生大量中间上下文，被迫经历多轮压缩循环。模拟四类关键信息——<b>硬约束</b>、<b>精确路径/符号</b>、<b>已排除的死胡同</b>、<b>当前待办进度</b>——在三种压缩方案下的留存率衰减过程。体会为什么“减少 L2 触发次数 + 增量锚定 + 外置硬约束”是保真度三板斧。</p>
+
+  <div class="lab">
+    <h3>保真度衰减控制台</h3>
+    <div class="row">
+      <label class="fld">自由重写时的 L2 压缩次数：<span id="fCycV">6</span> 次
+        <input type="range" id="fCyc" min="1" max="10" step="1" value="6">
+      </label>
+      <label class="fld">L1 掩码减少 L2 触发比例：<span id="fMaskV">45</span>%
+        <input type="range" id="fMask" min="0" max="70" step="5" value="45">
+      </label>
+      <label class="chk"><input type="checkbox" id="fPin" checked> 置顶/外置硬约束与修改文件账本（不参与有损重压）</label>
+    </div>
+
+    <div class="scroll">
+      <svg id="fPlot" class="dg" viewBox="0 0 920 250" role="img" aria-label="随压缩轮次增加三种策略的综合信息保真度衰减曲线"></svg>
+    </div>
+    <div class="legend">
+      <span><i style="background:var(--neg)"></i>自由散文反复重写（复印机退化）</span>
+      <span><i style="background:var(--seq)"></i>结构化增量锚定摘要（Anchored）</span>
+      <span><i style="background:var(--pos)"></i>分层漏斗（L1 掩码减频 + 增量锚定 + 外置置顶）</span>
+    </div>
+
+    <div class="tbl"><table style="min-width:720px">
+      <thead><tr><th>压缩方案</th><th class="num">实际 L2 次数</th><th class="num">硬约束留存</th><th class="num">精确路径/符号</th><th class="num">死胡同记忆</th><th class="num">综合保真度</th></tr></thead>
+      <tbody id="fOut"></tbody>
+    </table></div>
+
+    <div class="verdict" id="fVerdict"></div>
+  </div>
+</section>
+
+<section id="design" class="stack">
+  <div class="sec-head"><span class="eyebrow">工程落地</span><h2>一套生产级 Agent 压缩模块的最小实现骨架</h2></div>
+  <p>面试手写伪代码或系统设计环节，直接给出下面这套<b>“存储与视图分离 + L0 源头截断 + L1 掩码优先 + L2 原子增量 Compaction”</b>的骨架，逻辑非常完整：</p>
+
+<pre><code><span class="cm"># 1. L0 源头治理：任何工具返回在进入历史前先过闸门</span>
+def ingest_tool_result(tool_name: str, raw_output: str, max_inline_tokens: int = 3000) -> str:
+    if count_tokens(raw_output) <= max_inline_tokens:
+        return raw_output
+    artifact_path = save_to_workspace_tmp(tool_name, raw_output)
+    head, tail = take_head_tail(raw_output, head_lines=40, tail_lines=40)
+    return (
+        f"[Output truncated: {len(raw_output.splitlines())} lines saved to {artifact_path}]\n"
+        f"--- HEAD ---\n{head}\n--- TAIL ---\n{tail}\n"
+        f"(Use read_file/grep on {artifact_path} if full details are needed.)"
+    )
+
+<span class="cm"># 2. 构造每次发往 LLM 的 ContextView（不破坏底层 Append-Only 完整日志）</span>
+def build_context_view(state, effective_limit: int):
+    <span class="cm"># 静态前缀永远置顶，确保 KV Prefix Cache 稳定</span>
+    prefix = [state.system_prompt, state.pinned_constraints, state.anchored_summary]
+    turns = group_into_atomic_turns(state.raw_events)  <span class="cm"># 保证 tool_call 与 tool_result 在同一原子组</span>
+
+    total = count_tokens(prefix) + count_tokens(turns)
+    if total < effective_limit * 0.80:
+        return assemble(prefix, turns)                 <span class="cm"># 锯齿波上升期：纯追加，保住 90%+ 缓存命中</span>
+
+    <span class="cm"># 3. 触及 80% 高水位：先尝试 L1 Observation Masking（折叠尾部 4 组之前的旧工具输出）</span>
+    masked_turns = mask_old_tool_outputs(turns, keep_recent_groups=4)
+    if count_tokens(prefix) + count_tokens(masked_turns) < effective_limit * 0.55:
+        return assemble(prefix, masked_turns)          <span class="cm"># L1 已释放足够空间，成功推迟有损摘要</span>
+
+    <span class="cm"># 4. L1 不够才触发 L2：切分旧区间（压到 ~30% 目标水位），增量合入结构化账本</span>
+    older, recent_tail = split_by_token_budget(turns, keep_tail_tokens=int(effective_limit * 0.22))
+    state.anchored_summary = incremental_structured_compact(
+        existing_ledger=state.anchored_summary,
+        new_slice=older,
+        required_sections=["Goal & Constraints", "Exact Files & Symbols", "Decisions", "Dead Ends", "Next Steps"],
+    )
+    state.raw_events = recent_tail                     <span class="cm"># 仅更新活跃视图指针，全量日志已落盘归档</span>
+    return assemble([state.system_prompt, state.pinned_constraints, state.anchored_summary], recent_tail)</code></pre>
+</section>
+
+<section id="qa" class="stack">
+  <div class="sec-head"><span class="eyebrow">面试实战</span><h2>高频追问</h2></div>
+  <div class="tools">
+    <button type="button" id="openAll">全部展开</button>
+    <button type="button" id="closeAll">全部收起</button>
+  </div>
+  <div class="qa">
+    <details><summary>1. 模型上下文已经 1M 了，为什么很多 Coding Agent 依然在 200k–400k 就主动触发压缩？</summary><div class="ans">
+      <p>因为<b>标称窗口不等于有效推理窗口</b>。超过 200k–400k 后，大量历史报错、旧版文件与试错轨迹会引发 Context Rot（注意力稀释），模型的指令遵循率、代码定位精度反而下降，且更容易陷入死循环；同时首字延迟（TTFT）与算力成本线性放大。提前压缩是为了保住模型的“推理净空（Headspace）”。</p>
+    </div></details>
+
+    <details><summary>2. Agent 上下文里到底是谁占了最多 token？为什么压缩要从 L0 源头做起？</summary><div class="ans">
+      <p>真实多步 Agent 里，<b>70%–85% 的 token 是工具返回（读文件、grep、构建日志、网页正文）和历史 thinking 块</b>，真正的人机对话只占很小的比例。如果在 L0 源头就把单条超大工具输出落盘、上下文只留头尾摘要与路径，再配合子 Agent 隔离脏探索和 MCP 工具延迟加载，就能从根本上砍掉大部分膨胀，避免后续频繁做有损摘要。</p>
+    </div></details>
+
+    <details><summary>3. Observation Masking（观察掩码）和 LLM Summarization（摘要）怎么对比？什么时候用哪个？</summary><div class="ans">
+      <p><b>Observation Masking</b> 不调模型，只把 N 轮之前的 <code>tool_result</code> 替换成短占位符（如文件路径与状态），完整保留用户和助手的决策原文——优点是零摘要成本、零摘要幻觉、不丢意图；JetBrains Research 实证表明很多任务里它能砍掉 50%+ 成本且成功率不输 LLM 摘要。<b>LLM Summarization</b> 压缩率更高、能把几十轮跨度浓缩成几千 token，适合超长会话兜底，但有额外调用延迟和信息失真风险。生产最佳做法是<b>先 L1 掩码，释放不够再 L2 摘要</b>。</p>
+    </div></details>
+
+    <details><summary>4. 为什么“每轮稍微裁剪一点保持窗口很小”在算账时往往比“攒到 80% 一次性大压”更贵？</summary><div class="ans">
+      <p>因为 <b>KV Prefix Cache</b>。前缀缓存要求从第 1 个 token 开始完全一致，命中通常按 0.1× 计费。每轮删头部或修改中间历史，会导致每一轮都 Cache Miss，全部历史按 1.0× 原价重算 prefill；而“锯齿波”策略平时严格只追加（缓存命中率可达 85%–95%），只在触及 80% 高水位时承受一次 Miss，一次性压到 25%–30%，换取后续几十轮连续低价命中。</p>
+    </div></details>
+
+    <details><summary>5. 锯齿波压缩时，高水位线和低水位线（目标压缩深度）分别怎么设？压太浅有什么后果？</summary><div class="ans">
+      <p>高水位线通常设在有效窗口的 <b>75%–85%</b>（必须预留 <code>max_output_tokens</code> 和压缩调用自身的安全余量）；压缩后的目标水位通常降到 <b>25%–35%</b>（释放至少一半以上空间）。如果压得太浅（例如 85% 只压到 70%），再跑三五轮就会再次撞线，造成<b>高频压缩 → 频繁击穿 KV Cache → 频繁有损重写导致快速漂移</b>的三重恶化。</p>
+    </div></details>
+
+    <details><summary>6. 什么是“结构化增量锚定摘要”？它比传统的全量重总结强在哪里？</summary><div class="ans">
+      <p>传统全量重总结每次把旧摘要和历史揉在一起重写一遍，连续压 4–5 次就会像“复印机复印复印件”一样迅速丢失细节。<b>结构化增量锚定摘要</b>（如 Factory.ai 方案）维护一张带固定分区的状态账本（目标与约束、精确文件路径与符号、关键决策、已排除死胡同、当前测试状态、下一步），每次压缩只把<b>新滑出窗口的那一段</b>增量合入对应分区，既保住精确符号，又大幅缓解多轮漂移。</p>
+    </div></details>
+
+    <details><summary>7. 为什么压缩摘要里一定要单独写“失败尝试与死胡同”？</summary><div class="ans">
+      <p>普通摘要倾向于只保留“正向进展”。如果摘要里没有明确写下“已试过方案 A，因为缺少某依赖/触发某报错被证明行不通”，压缩后的模型看到当前报错时，很可能会因为先验偏好再次提出并执行一遍完全相同的失败方案，陷入跨压缩周期的死循环。</p>
+    </div></details>
+
+    <details><summary>8. 裁剪历史消息时，怎么避免触发 API 400 报错？</summary><div class="ans">
+      <p>核心是守住<b>消息结构原子性</b>：① 把 <code>assistant(tool_calls)</code> 和它对应的全部 <code>tool(tool_call_id)</code> 打包成不可分割的原子事务组（Atomic Turn），切分点只能落在原子组边界上，绝不能留下孤儿 <code>tool_result</code> 或未闭合的 <code>tool_call</code>；② 带有加密签名的 <code>thinking</code>/<code>reasoning</code> 块不得中途截断，要么整体保留要么按官方协议整体清理。</p>
+    </div></details>
+
+    <details><summary>9. 如果单条工具返回本身就超过压缩阈值，导致“压完还是超限”的压缩死循环怎么解决？</summary><div class="ans">
+      <p>需要三道防线：① <b>L0 硬闸门</b>：单条工具返回入窗前按 token 硬截断（留头尾+落盘路径），从源头杜绝单条巨无霸；② <b>尾部保护按 token 预算而非死卡轮数</b>（例如保留尾部不超过有效窗口的 25%）；③ <b>熔断计数器</b>：若连续两次压缩后 token 降幅低于阈值（如 &lt;15%），强制降级截断尾部大输出或触发 L3 外置交接。</p>
+    </div></details>
+
+    <details><summary>10. LLMLingua / LLMLingua-2 这类 Prompt 压缩算法原理是什么？为什么 Coding Agent 里很少直接拿来压代码和日志？</summary><div class="ans">
+      <p><b>LLMLingua</b> 用小因果模型计算每个 token 的困惑度（信息熵），删掉可预测性高的冗余词；<b>LLMLingua-2</b> 用 GPT-4 蒸馏数据训练双向编码器做抽取式 token 分类，速度更快且支持黑盒 API。它们适合压缩冗余度高的自然语言 RAG 文档，但在 <b>Coding Agent</b> 里极少直接压代码和报错栈——因为代码/JSON/路径是高信息密度精确符号，误删一个括号、缩进或变量字符就会破坏语法或让后续 <code>edit</code> 精准匹配失败，同时还会破坏 KV Prefix Cache。</p>
+    </div></details>
+
+    <details><summary>11. 软压缩（AutoCompressor）和 KV Cache 淘汰（SnapKV/H2O）跟 Agent Compaction 是什么关系？</summary><div class="ans">
+      <p>它们处于不同技术栈层级：<b>Agent Compaction</b> 是应用/Harness 层的文本与消息管理，模型无关、可读可审计；<b>软压缩（AutoCompressor）</b>把文本压成连续潜向量拼进 embedding，需要微调白盒模型，难以对接闭源 API；<b>KV Cache 淘汰（H2O/SnapKV/StreamingLLM）</b>是推理引擎底层按注意力权重丢弃 KV，面向私有化推理显存优化，可与上层 Compaction 叠加使用但互不替代。</p>
+    </div></details>
+
+    <details><summary>12. Anthropic 的 Context Editing 和 OpenAI 的 <code>/responses/compact</code> 设计思路有什么区别？</summary><div class="ans">
+      <p><b>Anthropic Context Editing</b>（<code>clear_tool_uses</code>、<code>clear_thinking</code> + Server-side Compaction）偏<b>显式透明的渐进控制</b>：先在服务端按规则把老旧工具结果和思考块替换成可读占位符，必要时再做摘要，开发者对留什么、清什么掌控粒度细；<b>OpenAI <code>/responses/compact</code></b> 偏<b>端到端黑盒原生压缩</b>：直接由服务端把长轨迹压成紧凑的加密 Compaction Item 供下一轮续接，省心且贴合自家推理模型内部表征，但内容不透明且绑定厂商生态。</p>
+    </div></details>
+
+    <details><summary>13. 为什么要坚持“存储与视图分离”？直接把数据库里的历史替换成摘要不行吗？</summary><div class="ans">
+      <p>不行。一旦用有损摘要覆盖原始存储，就会彻底丧失三项关键能力：① <b>审计与排障</b>（无法回看 Agent 到底执行过哪条命令、看过哪行代码）；② <b>时间旅行与分叉重试</b>（像 LangGraph 那样从某个历史 checkpoint 回放）；③ <b>重新压缩或按需回查</b>（摘要漏了某个细节时没地方找回原文）。因此底层永远只追加原始事件流，压缩只作用于发给 LLM 的上下文视图。</p>
+    </div></details>
+
+    <details><summary>14. 压缩完成后，Agent 容易“误以为任务结束了”或者“忘记原始要求”，怎么防？</summary><div class="ans">
+      <p>三个小技巧非常管用：① <b>置顶不压缩</b>：把用户原始核心目标和硬约束放在静态区或显式 pinned 槽位，不交给摘要反复转写；② <b>明确的续作指令</b>：摘要结尾附带固定系统提示“以上是前序进度摘要，任务尚未完成，请直接根据 Next Steps 继续执行，不要复述摘要”；③ <b>保留尾部 N 轮原文</b>，让模型看清压缩前一刻正在操作的具体现场。</p>
+    </div></details>
+
+    <details><summary>15. 怎么科学评测一套 Agent 压缩机制的好坏？</summary><div class="ans">
+      <p>不能只看压缩比！应该用<b>探针评测（Probe-based Eval）+ 端到端基准</b>结合：在真实长会话的压缩节点上，设计 Recall（事实回忆）、Artifact（精确路径/符号追踪）、Decision（历史原因）、Constraint（负向约束遵守）和 Continuation（无缝续作）五类探针打分；同时在 SWE-bench 等长程任务上对比压缩前后的<b>最终任务通过率（Δ Solve Rate）</b>、<b>含缓存折扣的总输入费用</b>与<b>平均 TTFT</b>。</p>
+    </div></details>
+  </div>
+</section>
+
+<section id="tpl" class="stack">
+  <div class="sec-head"><span class="eyebrow">2 分钟口述</span><h2>答题模板</h2></div>
+  <ol class="tpl">
+    <li><b>先点出真相与动机。</b>多步 Agent 里 70%–85% 的 token 是工具返回和中间思考块；即便标称 1M 窗口，有效推理净空也远小于物理上限（Context Rot + O(N²) 成本）。所以压缩不是等爆窗才救火，而是主动维护高信噪比的推理空间。</li>
+    <li><b>给出四层渐进式漏斗（核心骨架）。</b><b>L0 源头减负</b>（单条超大输出当场截断落盘留路径、子 Agent 隔离、MCP 懒加载）→ <b>L1 外科剪枝</b>（Observation Masking 折叠旧工具结果、清旧思考块，零模型成本且保住对话原文）→ <b>L2 结构化 Compaction</b>（高水位线触发、保留尾部原文、按固定 6 分区账本做增量锚定合并）→ <b>L3 外置交接或服务端原生压缩</b>（状态落盘 Rollover / OpenAI <code>/responses/compact</code>）。</li>
+    <li><b>讲透 KV Prefix Cache 锯齿波博弈。</b>对比每轮微裁剪和锯齿波策略：高频改前缀会击穿缓存导致 1.0× 原价重算；生产上平时只追加、攒到 80% 一次性压到 25%–35%，只付一次 Miss 换后面几十轮 0.1× 缓存命中。</li>
+    <li><b>补齐算法边界与工程红线。</b>点出 LLMLingua 适合自然语言 RAG 但不适合直接压代码正文；强调原子事务组（不拆散 <code>tool_call</code>/<code>tool_result</code>）、存储与视图分离、以及单条巨无霸防压缩死循环。</li>
+    <li><b>收尾于失真与评测。</b>总结精确符号侵蚀、复印机漂移、死胡同遗忘三大典型翻车点，以及用探针评测（Recall / Artifact / Decision / Continuation）联合 Δ Solve Rate 和含缓存总成本来验收。</li>
+  </ol>
+  <p class="note"><b>常见失分点</b>：把压缩简单等同于“滑动窗口”或“找模型写一段总结”；完全不提 <b>KV Prefix Cache</b> 命中率与压缩节奏的矛盾；忽略 <b>Observation Masking</b> 这种零成本高性价比手段；没提 <code>tool_call</code>/<code>tool_result</code> 成对原子边界；把 LLMLingua 硬套到 Coding Agent 代码上下文上；只看压缩率不看精确路径留存和端到端通过率。</p>
+  <div class="src">资料来源：
+    <ul>
+      <li>工业实现与官方工程文档：Anthropic <em>Effective Context Engineering for AI Agents</em>、Anthropic API Context Editing（<code>clear_tool_uses_20250919</code> / <code>clear_thinking_20251015</code>）与 Claude Code <code>microcompact</code> / <code>autocompact</code> 文档；OpenAI Responses API <code>/responses/compact</code> 与 Codex harness 机制；LangGraph <code>SummarizationNode</code> 与 Persistence 文档</li>
+      <li>评测与实证研究：JetBrains Research <em>The Complexity Trap: Simple Observation Masking Is as Efficient as LLM Summarization for Agent Context Management</em>；Factory.ai <em>Evaluating Context Compression for AI Agents</em>（结构化增量摘要与探针评测）；CompAct-Bench</li>
+      <li>学术 Prompt / 隐状态压缩：Jiang et al. <em>LLMLingua</em>（EMNLP 2023）；Pan et al. <em>LLMLingua-2</em>（ACL 2024）；Chevalier et al. <em>Adapting Language Models to Compress Contexts (AutoCompressor)</em>（EMNLP 2023）；Xiao et al. <em>StreamingLLM</em>（ICLR 2024）</li>
+    </ul>
+  </div>
+</section>
+
+</div>
+
+<script>
+(function(){
+  function $(id){return document.getElementById(id);}
+  function el(tag,attrs,parent,txt){
+    var e=document.createElementNS("http://www.w3.org/2000/svg",tag);
+    for(var k in attrs)e.setAttribute(k,attrs[k]);
+    if(txt!==undefined)e.textContent=txt;
+    if(parent)parent.appendChild(e);
+    return e;
+  }
+  function h(tag,txt,cls){var e=document.createElement(tag);if(txt!==undefined)e.textContent=txt;if(cls)e.className=cls;return e;}
+  function seg(id,opts,cur,cb){
+    var box=$(id); box.innerHTML="";
+    opts.forEach(function(o){
+      var b=document.createElement("button");
+      b.type="button"; b.textContent=o[1];
+      b.setAttribute("aria-pressed",String(o[0]===cur));
+      b.addEventListener("click",function(){cb(o[0]);});
+      box.appendChild(b);
+    });
+  }
+
+  /* ================== LAB 1: 锯齿波压缩与 KV Cache 模拟器 ================== */
+  var C_STRATS=[
+    ["micro","每轮微裁剪（维持小窗）"],
+    ["shallow","浅度锯齿波（80% → 55%）"],
+    ["deep","深度锯齿波（80% → 25%）"],
+    ["tiered","两级漏斗（L1 掩码 + 深度 L2）"]
+  ];
+  var curCStrat="deep";
+
+  function simComp(strat, limitK, turns, stepK, disc){
+    var baseK = 6.0;                 // 静态系统提示 + 工具定义
+    var highK = limitK * 0.80;       // 80% 高水位触发线
+    var ctx = baseK;
+    var rawIn = 0;
+    var billed = 0;
+    var cachedSum = 0;
+    var l2Count = 0;
+    var series = [];
+    var cacheSeries = [];
+    var events = [];                 // L2 触发轮次索引
+    var maskedOnce = false;          // tiered 模式是否已做 L1
+
+    for(var t=0; t<turns; t++){
+      var prev = ctx;
+      var cached = baseK;
+
+      if(strat==="micro"){
+        // 每轮超过 35% 上限就把头部裁剪到 32%，导致前缀每轮变更，仅静态 baseK 命中
+        var cap = Math.max(baseK + stepK*3, limitK * 0.35);
+        if(prev + stepK > cap){
+          ctx = cap;
+          cached = baseK;
+        } else {
+          ctx = prev + stepK;
+          cached = prev;
+        }
+      } else if(strat==="shallow" || strat==="deep"){
+        var targetRatio = strat==="shallow" ? 0.55 : 0.25;
+        if(prev + stepK > highK){
+          l2Count++;
+          events.push(t);
+          // 触发 L2 摘要调用本身额外消耗：输入按缓存命中读旧历史 + 输出摘要 ~2.5k
+          var sumCallCost = prev * disc + 2.5 * 3.0; // 输出单价约输入 3x
+          billed += sumCallCost;
+          ctx = Math.max(baseK + 4, limitK * targetRatio) + stepK;
+          cached = baseK; // 摘要替换前段，本轮仅静态前缀命中
+        } else {
+          ctx = prev + stepK;
+          cached = prev;  // 纯追加：上轮全量命中 KV Cache
+        }
+      } else {
+        // tiered: 先在 65% 做一次批处理 L1 Observation Masking（零 LLM 调用，削掉 ~38% 工具历史）
+        // 再次触及 80% 才做 L2 深度压缩（压到 25%）
+        if(!maskedOnce && prev + stepK > limitK * 0.65){
+          maskedOnce = true;
+          ctx = baseK + (prev - baseK) * 0.60 + stepK;
+          cached = baseK; // 批处理清理触发一次缓存刷新，但零 LLM 摘要成本、零有损失真
+        } else if(prev + stepK > highK){
+          l2Count++;
+          events.push(t);
+          maskedOnce = false;
+          var sumCallCost2 = prev * disc + 2.5 * 3.0;
+          billed += sumCallCost2;
+          ctx = Math.max(baseK + 4, limitK * 0.25) + stepK;
+          cached = baseK;
+        } else {
+          ctx = prev + stepK;
+          cached = prev;
+        }
+      }
+
+      var hitTok = Math.min(cached, ctx);
+      rawIn += ctx;
+      cachedSum += hitTok;
+      billed += (ctx - hitTok) + hitTok * disc;
+      series.push(ctx);
+      cacheSeries.push(hitTok);
+    }
+
+    return {
+      strat:strat, rawIn:rawIn, billed:billed,
+      hitRate: rawIn>0 ? cachedSum/rawIn : 0,
+      l2Count:l2Count, avgCtx: rawIn/turns,
+      series:series, cacheSeries:cacheSeries, events:events,
+      highK:highK, limitK:limitK
+    };
+  }
+
+  function drawCompPlot(res){
+    var svg=$("cPlot"); svg.innerHTML="";
+    var W=920, H=265, L=58, R=24, T=18, B=220;
+    var n=res.series.length;
+    var ymax=res.limitK * 1.05;
+    var step = ymax>150?40 : ymax>90?20 : 10;
+    ymax = Math.ceil(ymax/step)*step;
+
+    function X(i){return L + (n<=1?0:i/(n-1))*(W-L-R);}
+    function Y(v){return B - (v/ymax)*(B-T);}
+
+    for(var y=0; y<=ymax+1e-6; y+=step){
+      var py=Y(y);
+      el("line",{x1:L,y1:py,x2:W-R,y2:py,"class":y===0?"ax":"gd"},svg);
+      el("text",{x:L-8,y:py+4,"class":"s","text-anchor":"end"},svg,y+"k");
+    }
+    el("line",{x1:L,y1:T,x2:L,y2:B,"class":"ax"},svg);
+    var xs = n>60?15 : 10;
+    for(var i=0;i<n;i++){
+      if((i+1)%xs===0 || i===0 || i===n-1){
+        el("text",{x:X(i),y:B+18,"class":"s","text-anchor":"middle"},svg,"T"+(i+1));
+      }
+    }
+    el("text",{x:(L+W-R)/2,y:H-6,"class":"s","text-anchor":"middle"},svg,"Agent 执行轮次（Turn）");
+
+    var yHi=Y(res.highK);
+    el("line",{x1:L,y1:yHi,x2:W-R,y2:yHi,style:"stroke:var(--warn);stroke-width:1.4;stroke-dasharray:5 4"},svg);
+    el("text",{x:W-R-4,y:yHi-6,"class":"s","text-anchor":"end",style:"fill:var(--warn)"},svg,"80% 高水位线 ("+res.highK.toFixed(0)+"k)");
+
+    var areaD="M"+X(0).toFixed(1)+","+Y(0).toFixed(1)+" L"+res.cacheSeries.map(function(v,i){return X(i).toFixed(1)+","+Y(v).toFixed(1);}).join(" L")+" L"+X(n-1).toFixed(1)+","+Y(0).toFixed(1)+" Z";
+    el("path",{d:areaD,style:"fill:var(--tok);opacity:.18;stroke:none"},svg);
+    el("polyline",{points:res.cacheSeries.map(function(v,i){return X(i).toFixed(1)+","+Y(v).toFixed(1);}).join(" "),style:"fill:none;stroke:var(--tok);stroke-width:1.6;stroke-dasharray:4 3"},svg);
+    el("polyline",{points:res.series.map(function(v,i){return X(i).toFixed(1)+","+Y(v).toFixed(1);}).join(" "),style:"fill:none;stroke:var(--seq);stroke-width:2.5"},svg);
+
+    res.events.forEach(function(idx){
+      el("circle",{cx:X(idx),cy:Y(res.series[idx]),r:4.5,style:"fill:var(--neg);stroke:var(--surface);stroke-width:1.5"},svg);
+    });
+  }
+
+  function runComp(){
+    var limitK=parseFloat($("cLimit").value)||128;
+    var turns=parseInt($("cTurns").value,10)||50;
+    var stepK=parseFloat($("cStep").value)||3.6;
+    var disc=parseFloat($("cDisc").value)||0.1;
+    $("cTurnsV").textContent=turns;
+    $("cStepV").textContent=stepK.toFixed(1);
+
+    var all=C_STRATS.map(function(s){return {name:s[1], res:simComp(s[0],limitK,turns,stepK,disc)};});
+    var cur=all.find(function(x){return x.res.strat===curCStrat;}).res;
+
+    $("ckCost").textContent=Math.round(cur.billed)+"k tok";
+    $("ckHit").textContent=(cur.hitRate*100).toFixed(1)+"%";
+    $("ckComp").textContent=cur.l2Count+" 次";
+    $("ckAvg").textContent=cur.avgCtx.toFixed(1)+"k";
+
+    drawCompPlot(cur);
+
+    var tb=$("cCmp"); tb.innerHTML="";
+    var minCost=Math.min.apply(null,all.map(function(x){return x.res.billed;}));
+    all.forEach(function(item){
+      var r=item.res;
+      var tr=document.createElement("tr");
+      if(r.strat===curCStrat) tr.style.fontWeight="700";
+      tr.appendChild(h("th",item.name + (r.strat===curCStrat?"（当前）":"")));
+      tr.appendChild(h("td",Math.round(r.rawIn)+"k","num"));
+      tr.appendChild(h("td",(r.hitRate*100).toFixed(1)+"%","num"));
+      var tdB=h("td",Math.round(r.billed)+"k","num "+(Math.abs(r.billed-minCost)<1?"posv":""));
+      tr.appendChild(tdB);
+      tr.appendChild(h("td",String(r.l2Count),"num"));
+      tr.appendChild(h("td",r.avgCtx.toFixed(1)+"k","num"));
+      tb.appendChild(tr);
+    });
+
+    var microR=all[0].res, shalR=all[1].res, deepR=all[2].res, tierR=all[3].res;
+    var msg;
+    if(curCStrat==="micro"){
+      msg="每轮微裁剪虽然把平均上下文压到了最低（"+cur.avgCtx.toFixed(1)+"k），但因为每轮改前缀，KV 缓存命中率跌至 "+(cur.hitRate*100).toFixed(1)+"%，最终等效计费 "+Math.round(cur.billed)+"k——竟是深度锯齿波（"+Math.round(deepR.billed)+"k）的 "+(cur.billed/Math.max(1,deepR.billed)).toFixed(1)+" 倍！";
+    } else if(curCStrat==="shallow"){
+      msg="80% 只压到 55% 看似保守，实则很快再次撞线：触发了 "+cur.l2Count+" 次有损 L2 压缩（深度锯齿波仅 "+deepR.l2Count+" 次），不仅缓存失效更勤、计费更高（"+Math.round(cur.billed)+"k vs "+Math.round(deepR.billed)+"k），反复重写还会加速信息漂移。";
+    } else if(curCStrat==="deep"){
+      msg="深度锯齿波在 80% 线一次性释放到 25%，平时纯追加保住了 "+(cur.hitRate*100).toFixed(1)+"% 的 KV 缓存命中率，仅做 "+cur.l2Count+" 次有损摘要，等效计费 "+Math.round(cur.billed)+"k，远省于每轮微裁剪（"+Math.round(microR.billed)+"k）。";
+    } else {
+      msg="两级漏斗先在 65% 用零 LLM 成本的 L1 Observation Masking 削掉旧工具载荷，把有损 L2 压缩压到仅 "+cur.l2Count+" 次，同时把平均上下文控制在 "+cur.avgCtx.toFixed(1)+"k（低于深度锯齿波的 "+deepR.avgCtx.toFixed(1)+"k），在成本、TTFT 延迟与保真度之间最均衡。";
+    }
+    $("cVerdict").textContent=msg;
+  }
+
+  function renderCSeg(){
+    seg("cStrat",C_STRATS,curCStrat,function(k){curCStrat=k;renderCSeg();runComp();});
+  }
+  renderCSeg();
+  ["cLimit","cTurns","cStep","cDisc"].forEach(function(id){
+    $(id).addEventListener("input",runComp);
+    $(id).addEventListener("change",runComp);
+  });
+  runComp();
+
+  /* ================== LAB 2: 多轮压缩信息保真度衰减实验 ================== */
+  function runFidelity(){
+    var cyc=parseInt($("fCyc").value,10)||6;
+    var maskPct=parseInt($("fMask").value,10)||45;
+    var pin=$("fPin").checked;
+    $("fCycV").textContent=cyc;
+    $("fMaskV").textContent=maskPct;
+
+    // 各方案单次 L2 压缩后单维度留存因子 [硬约束, 精确路径/符号, 死胡同记忆]
+    var rNaive=[0.84, 0.72, 0.68];
+    var rAnch =[0.94, 0.90, 0.89];
+
+    var l2Tiered = Math.max(0, Math.round(cyc * (1 - maskPct/100)));
+
+    function evalAt(k, factors, pinned){
+      var c = pinned ? 1.0 : Math.pow(factors[0], k);
+      var p = pinned ? Math.pow(0.97, k) : Math.pow(factors[1], k);
+      var d = Math.pow(factors[2], k);
+      var avg = (c + p + d)/3;
+      return {c:c, p:p, d:d, avg:avg};
+    }
+
+    var ptsN=[], ptsA=[], ptsT=[];
+    for(var i=0;i<=cyc;i++){
+      ptsN.push([i, evalAt(i, rNaive, false).avg*100]);
+      ptsA.push([i, evalAt(i, rAnch, false).avg*100]);
+      var effI = i * (1 - maskPct/100);
+      ptsT.push([i, evalAt(effI, rAnch, pin).avg*100]);
+    }
+
+    // 绘图
+    var svg=$("fPlot"); svg.innerHTML="";
+    var W=920, H=250, L=58, R=24, T=18, B=206;
+    function X(i){return L + (cyc<=0?0:i/cyc)*(W-L-R);}
+    function Y(v){return B - (v/100)*(B-T);}
+
+    [0,20,40,60,80,100].forEach(function(y){
+      var py=Y(y);
+      el("line",{x1:L,y1:py,x2:W-R,y2:py,"class":y===0?"ax":"gd"},svg);
+      el("text",{x:L-8,y:py+4,"class":"s","text-anchor":"end"},svg,y+"%");
+    });
+    el("line",{x1:L,y1:T,x2:L,y2:B,"class":"ax"},svg);
+    for(var i=0;i<=cyc;i++){
+      el("text",{x:X(i),y:B+18,"class":"s","text-anchor":"middle"},svg,"第"+i+"次");
+    }
+    el("text",{x:(L+W-R)/2,y:H-6,"class":"s","text-anchor":"middle"},svg,"等价任务长度（以自由重写策略经历的压缩次数计）");
+
+    function poly(arr,style){
+      el("polyline",{points:arr.map(function(p){return X(p[0]).toFixed(1)+","+Y(p[1]).toFixed(1);}).join(" "),style:"fill:none;"+style},svg);
+    }
+    poly(ptsN,"stroke:var(--neg);stroke-width:2.4;stroke-dasharray:6 4");
+    poly(ptsA,"stroke:var(--seq);stroke-width:2.4");
+    poly(ptsT,"stroke:var(--pos);stroke-width:2.8");
+
+    var finN=evalAt(cyc, rNaive, false);
+    var finA=evalAt(cyc, rAnch, false);
+    var finT=evalAt(l2Tiered, rAnch, pin);
+
+    var rows=[
+      ["自由散文反复重写", cyc, finN, "negv"],
+      ["结构化增量锚定摘要", cyc, finA, ""],
+      ["分层漏斗（L1 掩码 + 增量锚定"+(pin?" + 置顶约束":"")+"）", l2Tiered, finT, "posv"]
+    ];
+    var tb=$("fOut"); tb.innerHTML="";
+    rows.forEach(function(rw){
+      var tr=document.createElement("tr");
+      tr.appendChild(h("th",rw[0]));
+      tr.appendChild(h("td",rw[1]+" 次","num"));
+      tr.appendChild(h("td",(rw[2].c*100).toFixed(1)+"%","num"));
+      tr.appendChild(h("td",(rw[2].p*100).toFixed(1)+"%","num"));
+      tr.appendChild(h("td",(rw[2].d*100).toFixed(1)+"%","num"));
+      tr.appendChild(h("td",(rw[2].avg*100).toFixed(1)+"%","num "+rw[3]));
+      tb.appendChild(tr);
+    });
+
+    $("fVerdict").textContent =
+      "经历 "+cyc+" 轮自由散文重写后，精确文件路径留存掉到 "+(finN.p*100).toFixed(1)+"%、死胡同记忆只剩 "+(finN.d*100).toFixed(1)+"%（典型“复印机退化”）。改用结构化增量锚定后综合保真度提升至 "+(finA.avg*100).toFixed(1)+"%；叠加 L1 掩码把实际 L2 次数降到 "+l2Tiered+" 次"+(pin?"并把硬约束置顶不参与重压":"")+"后，最终综合保真度可达 "+(finT.avg*100).toFixed(1)+"%。";
+  }
+
+  ["fCyc","fMask","fPin"].forEach(function(id){
+    $(id).addEventListener("input",runFidelity);
+    $(id).addEventListener("change",runFidelity);
+  });
+  runFidelity();
+
+  /* ================== QA 展开/收起 ================== */
+  var ds=document.querySelectorAll("#qa details");
+  $("openAll").addEventListener("click",function(){ds.forEach(function(d){d.open=true;});});
+  $("closeAll").addEventListener("click",function(){ds.forEach(function(d){d.open=false;});});
+})();
+</script>
+</body>
+</html>
