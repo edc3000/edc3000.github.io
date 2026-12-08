@@ -108,10 +108,15 @@ figcaption{font-size:13.5px;color:var(--muted)}
 .pt h3{font-family:var(--sans);font-size:15.5px;font-weight:700;display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0}
 .pt p,.pt li{font-size:14.5px;line-height:1.7}
 .pt ul{margin:0;padding-left:1.2em}
-.chip{font-family:var(--mono);font-size:11px;font-weight:600;padding:1px 7px;border-radius:4px;border:1px solid;letter-spacing:.03em}
+.chip{display:inline-block;white-space:nowrap;line-height:1.45;font-family:var(--mono);font-size:11px;font-weight:600;padding:1px 7px;border-radius:4px;border:1px solid;letter-spacing:.03em}
 .chip.seq{color:var(--seq);border-color:var(--seq);background:var(--seq-bg)}
 .chip.tok{color:var(--tok);border-color:var(--tok);background:var(--tok-bg)}
 .chip.warn{color:var(--warn);border-color:var(--warn);background:var(--warn-bg)}
+.chip.pos{color:var(--pos);border-color:var(--pos);background:var(--pos-bg)}
+.dg .gbox{fill:none;stroke-width:1.3;stroke-dasharray:4 3}
+.dg .gbox-w{stroke:var(--warn)}
+.dg .gbox-t{stroke:var(--tok)}
+.dg .gbox-s{stroke:var(--seq)}
 .note{font-size:14px;color:var(--muted);border:1px dashed var(--line-strong);border-radius:8px;padding:12px 14px}
 /* KaTeX 的 MathML 是绝对定位的，容器要定位才能把它裁在里面，否则手机上会横向溢出 */
 .scroll,.tbl,.tex-d,.fo,.katex{position:relative}
@@ -618,11 +623,219 @@ loss = F.cross_entropy(logits[:, :-1].flatten(0, 1), labels[:, 1:].flatten(), ig
       <tr><th>拼接 + 输出投影</th><td><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false">[</mo><mi>B</mi><mo separator="true">,</mo><mtext> </mtext><mi>n</mi><mo separator="true">,</mo><mtext> </mtext><mi>d</mi><mo stretchy="false">]</mo></mrow><annotation encoding="application/x-tex">[B,\ n,\ d]</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mopen">[</span><span class="mord mathnormal" style="margin-right:0.05017em;">B</span><span class="mpunct">,</span><span class="mspace"> </span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal">n</span><span class="mpunct">,</span><span class="mspace"> </span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal">d</span><span class="mclose">]</span></span></span></span></td><td>合并各头，乘 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>W</mi><mi>O</mi></msup></mrow><annotation encoding="application/x-tex">W^O</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8413em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.13889em;">W</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.8413em;"><span style="top:-3.063em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight" style="margin-right:0.02778em;">O</span></span></span></span></span></span></span></span></span></span></span> 混合各头的信息</td></tr>
     </tbody>
   </table></div>
+  <div class="pt"><h3>为什么要多头</h3>
+    <p>一个头只能产生一种注意力分布。多头让不同的头在不同的子空间里关注不同的关系，比如有的头看前一个词，有的看句法上的主语，有的看相同的实体。每个头维度变小（<span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>d</mi><mi>h</mi></msub><mo>=</mo><mi>d</mi><mi mathvariant="normal">/</mi><mi>h</mi></mrow><annotation encoding="application/x-tex">d_h=d/h</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8444em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal">d</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">h</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathnormal">d</span><span class="mord">/</span><span class="mord mathnormal">h</span></span></span></span>），总计算量和一个 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>d</mi></mrow><annotation encoding="application/x-tex">d</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord mathnormal">d</span></span></span></span> 维的单头基本相同。</p></div>
+
+  <h3>MQA 与 GQA 到底是怎么分组的</h3>
+  <p>推理时历史 token 的 K、V 都要存进 KV cache，且每生成一个新 token 都要把整份 KV cache 从显存读一遍，因此 decode 阶段受限于显存带宽。<b>MQA</b> 和 <b>GQA</b> 的思路很直接：<b>Query 头数量 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>h</mi></mrow><annotation encoding="application/x-tex">h</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord mathnormal">h</span></span></span></span> 保持不变，但减少 K、V 的头数到 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>g</mi></mrow><annotation encoding="application/x-tex">g</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.625em;vertical-align:-0.1944em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">g</span></span></span></span> 个</b>（要求 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>h</mi></mrow><annotation encoding="application/x-tex">h</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord mathnormal">h</span></span></span></span> 能被 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>g</mi></mrow><annotation encoding="application/x-tex">g</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.625em;vertical-align:-0.1944em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">g</span></span></span></span> 整除），把 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>h</mi></mrow><annotation encoding="application/x-tex">h</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord mathnormal">h</span></span></span></span> 个 Query 头<b>按连续下标均匀切成 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>g</mi></mrow><annotation encoding="application/x-tex">g</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.625em;vertical-align:-0.1944em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">g</span></span></span></span> 组</b>，每组里的 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>r</mi><mo>=</mo><mi>h</mi><mi mathvariant="normal">/</mi><mi>g</mi></mrow><annotation encoding="application/x-tex">r=h/g</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.4306em;"></span><span class="mord mathnormal" style="margin-right:0.02778em;">r</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathnormal">h</span><span class="mord">/</span><span class="mord mathnormal" style="margin-right:0.03588em;">g</span></span></span></span> 个 Query 头共用同一对 K、V。并没有复杂的动态聚类或打分——第 <code>i</code> 个 Query 头固定使用第 <code>i // r</code> 组 KV 头，训练时梯度自然会把同一组学成互补的关注视角。</p>
+
+  <figure>
+    <div class="scroll">
+      <svg class="dg" viewBox="0 0 960 326" role="img" aria-label="MHA、GQA、MQA 分组原理对比图：以 8 个 Query 头为例展示 1 对 1、每 4 个一组共享、全部共享的区别">
+        <!-- 列 1：MHA -->
+        <rect class="panel" x="16" y="12" width="296" height="302" rx="10"/>
+        <text class="c h" x="164" y="34">MHA · 多头注意力（h=8, g=8）</text>
+        <text class="c s" x="164" y="54">每个 Query 头独占自己的 K、V</text>
+
+        <!-- 8 个 Q 头 -->
+        <rect class="b-seq" x="34" y="76" width="28" height="28" rx="4"/><text class="c m" x="48" y="90" style="font-size:10.5px">Q0</text>
+        <rect class="b-seq" x="67" y="76" width="28" height="28" rx="4"/><text class="c m" x="81" y="90" style="font-size:10.5px">Q1</text>
+        <rect class="b-seq" x="100" y="76" width="28" height="28" rx="4"/><text class="c m" x="114" y="90" style="font-size:10.5px">Q2</text>
+        <rect class="b-seq" x="133" y="76" width="28" height="28" rx="4"/><text class="c m" x="147" y="90" style="font-size:10.5px">Q3</text>
+        <rect class="b-seq" x="166" y="76" width="28" height="28" rx="4"/><text class="c m" x="180" y="90" style="font-size:10.5px">Q4</text>
+        <rect class="b-seq" x="199" y="76" width="28" height="28" rx="4"/><text class="c m" x="213" y="90" style="font-size:10.5px">Q5</text>
+        <rect class="b-seq" x="232" y="76" width="28" height="28" rx="4"/><text class="c m" x="246" y="90" style="font-size:10.5px">Q6</text>
+        <rect class="b-seq" x="265" y="76" width="28" height="28" rx="4"/><text class="c m" x="279" y="90" style="font-size:10.5px">Q7</text>
+
+        <!-- 8 条直连 -->
+        <line class="ln arr" x1="48" y1="104" x2="48" y2="168"/>
+        <line class="ln arr" x1="81" y1="104" x2="81" y2="168"/>
+        <line class="ln arr" x1="114" y1="104" x2="114" y2="168"/>
+        <line class="ln arr" x1="147" y1="104" x2="147" y2="168"/>
+        <line class="ln arr" x1="180" y1="104" x2="180" y2="168"/>
+        <line class="ln arr" x1="213" y1="104" x2="213" y2="168"/>
+        <line class="ln arr" x1="246" y1="104" x2="246" y2="168"/>
+        <line class="ln arr" x1="279" y1="104" x2="279" y2="168"/>
+
+        <!-- 8 个 KV 头 -->
+        <rect class="b-tok" x="34" y="170" width="28" height="32" rx="4"/><text class="c m" x="48" y="186" style="font-size:10px">KV0</text>
+        <rect class="b-tok" x="67" y="170" width="28" height="32" rx="4"/><text class="c m" x="81" y="186" style="font-size:10px">KV1</text>
+        <rect class="b-tok" x="100" y="170" width="28" height="32" rx="4"/><text class="c m" x="114" y="186" style="font-size:10px">KV2</text>
+        <rect class="b-tok" x="133" y="170" width="28" height="32" rx="4"/><text class="c m" x="147" y="186" style="font-size:10px">KV3</text>
+        <rect class="b-tok" x="166" y="170" width="28" height="32" rx="4"/><text class="c m" x="180" y="186" style="font-size:10px">KV4</text>
+        <rect class="b-tok" x="199" y="170" width="28" height="32" rx="4"/><text class="c m" x="213" y="186" style="font-size:10px">KV5</text>
+        <rect class="b-tok" x="232" y="170" width="28" height="32" rx="4"/><text class="c m" x="246" y="186" style="font-size:10px">KV6</text>
+        <rect class="b-tok" x="265" y="170" width="28" height="32" rx="4"/><text class="c m" x="279" y="186" style="font-size:10px">KV7</text>
+
+        <rect class="b-io" x="28" y="220" width="272" height="80" rx="6"/>
+        <text class="c h" x="164" y="240">1 对 1，不分组</text>
+        <text class="c s" x="164" y="261">KV Cache：8 份（基准 1×）</text>
+        <text class="c s" x="164" y="280">代表：原版 Transformer、Llama-2 7B</text>
+
+        <!-- 列 2：GQA -->
+        <rect class="panel" x="332" y="12" width="296" height="302" rx="10"/>
+        <text class="c h" x="480" y="34">GQA · 分组查询注意力（h=8, g=2）</text>
+        <text class="c s" x="480" y="54">按连续下标分 g=2 组，每组 r=4 个 Q</text>
+
+        <!-- Group 0 框 -->
+        <rect class="gbox gbox-w" x="342" y="62" width="132" height="50" rx="6"/>
+        <text class="c s" x="408" y="74" style="fill:var(--warn)">Group 0 (r=4)</text>
+        <rect class="b-seq" x="348" y="86" width="27" height="22" rx="4"/><text class="c m" x="361.5" y="97" style="font-size:10px">Q0</text>
+        <rect class="b-seq" x="379" y="86" width="27" height="22" rx="4"/><text class="c m" x="392.5" y="97" style="font-size:10px">Q1</text>
+        <rect class="b-seq" x="410" y="86" width="27" height="22" rx="4"/><text class="c m" x="423.5" y="97" style="font-size:10px">Q2</text>
+        <rect class="b-seq" x="441" y="86" width="27" height="22" rx="4"/><text class="c m" x="454.5" y="97" style="font-size:10px">Q3</text>
+
+        <!-- Group 1 框 -->
+        <rect class="gbox gbox-t" x="486" y="62" width="132" height="50" rx="6"/>
+        <text class="c s" x="552" y="74" style="fill:var(--tok)">Group 1 (r=4)</text>
+        <rect class="b-seq" x="492" y="86" width="27" height="22" rx="4"/><text class="c m" x="505.5" y="97" style="font-size:10px">Q4</text>
+        <rect class="b-seq" x="523" y="86" width="27" height="22" rx="4"/><text class="c m" x="536.5" y="97" style="font-size:10px">Q5</text>
+        <rect class="b-seq" x="554" y="86" width="27" height="22" rx="4"/><text class="c m" x="567.5" y="97" style="font-size:10px">Q6</text>
+        <rect class="b-seq" x="585" y="86" width="27" height="22" rx="4"/><text class="c m" x="598.5" y="97" style="font-size:10px">Q7</text>
+
+        <!-- 组 0 汇聚线 -> KV0 -->
+        <path class="ln" d="M361.5,108 L361.5,138 L454.5,138 L454.5,108"/>
+        <line class="ln" x1="392.5" y1="108" x2="392.5" y2="138"/>
+        <line class="ln" x1="423.5" y1="108" x2="423.5" y2="138"/>
+        <line class="ln arr" x1="408" y1="138" x2="408" y2="168"/>
+
+        <!-- 组 1 汇聚线 -> KV1 -->
+        <path class="ln" d="M505.5,108 L505.5,138 L598.5,138 L598.5,108"/>
+        <line class="ln" x1="536.5" y1="108" x2="536.5" y2="138"/>
+        <line class="ln" x1="567.5" y1="108" x2="567.5" y2="138"/>
+        <line class="ln arr" x1="552" y1="138" x2="552" y2="168"/>
+
+        <!-- 2 个 KV 头 -->
+        <rect class="b-ref" x="364" y="170" width="88" height="32" rx="6"/><text class="c h" x="408" y="186">K0, V0</text>
+        <rect class="b-tok" x="508" y="170" width="88" height="32" rx="6"/><text class="c h" x="552" y="186">K1, V1</text>
+
+        <rect class="b-io" x="344" y="220" width="272" height="80" rx="6"/>
+        <text class="c h" x="480" y="240">组内共享：Q[i] 用 KV[i // r]</text>
+        <text class="c s" x="480" y="261">KV Cache：2 份（缩小 h/g = 4 倍）</text>
+        <text class="c s" x="480" y="280">代表：Llama-3、Qwen3、Mistral</text>
+
+        <!-- 列 3：MQA -->
+        <rect class="panel" x="648" y="12" width="296" height="302" rx="10"/>
+        <text class="c h" x="796" y="34">MQA · 多查询注意力（h=8, g=1）</text>
+        <text class="c s" x="796" y="54">可视为 g=1 的极端 GQA，全部共享</text>
+
+        <!-- 唯一大组框 -->
+        <rect class="gbox gbox-s" x="660" y="62" width="272" height="50" rx="6"/>
+        <text class="c s" x="796" y="74" style="fill:var(--seq)">唯一 1 组（r=8）</text>
+        <rect class="b-seq" x="668" y="86" width="28" height="22" rx="4"/><text class="c m" x="682" y="97" style="font-size:10px">Q0</text>
+        <rect class="b-seq" x="701" y="86" width="28" height="22" rx="4"/><text class="c m" x="715" y="97" style="font-size:10px">Q1</text>
+        <rect class="b-seq" x="734" y="86" width="28" height="22" rx="4"/><text class="c m" x="748" y="97" style="font-size:10px">Q2</text>
+        <rect class="b-seq" x="767" y="86" width="28" height="22" rx="4"/><text class="c m" x="781" y="97" style="font-size:10px">Q3</text>
+        <rect class="b-seq" x="800" y="86" width="28" height="22" rx="4"/><text class="c m" x="814" y="97" style="font-size:10px">Q4</text>
+        <rect class="b-seq" x="833" y="86" width="28" height="22" rx="4"/><text class="c m" x="847" y="97" style="font-size:10px">Q5</text>
+        <rect class="b-seq" x="866" y="86" width="28" height="22" rx="4"/><text class="c m" x="880" y="97" style="font-size:10px">Q6</text>
+        <rect class="b-seq" x="899" y="86" width="28" height="22" rx="4"/><text class="c m" x="913" y="97" style="font-size:10px">Q7</text>
+
+        <!-- 8 条汇聚 -> 唯一 KV0 -->
+        <path class="ln" d="M682,108 L682,138 L913,138 L913,108"/>
+        <line class="ln" x1="715" y1="108" x2="715" y2="138"/>
+        <line class="ln" x1="748" y1="108" x2="748" y2="138"/>
+        <line class="ln" x1="781" y1="108" x2="781" y2="138"/>
+        <line class="ln" x1="814" y1="108" x2="814" y2="138"/>
+        <line class="ln" x1="847" y1="108" x2="847" y2="138"/>
+        <line class="ln" x1="880" y1="108" x2="880" y2="138"/>
+        <line class="ln arr" x1="796" y1="138" x2="796" y2="168"/>
+
+        <rect class="b-pos" x="734" y="170" width="124" height="32" rx="6"/><text class="c h" x="796" y="186">唯一 K0, V0</text>
+
+        <rect class="b-io" x="660" y="220" width="272" height="80" rx="6"/>
+        <text class="c h" x="796" y="240">全员共享：所有 Q 用同一组 KV</text>
+        <text class="c s" x="796" y="261">KV Cache：1 份（缩小 h = 8 倍）</text>
+        <text class="c s" x="796" y="280">代表：PaLM、StarCoder、Falcon</text>
+      </svg>
+    </div>
+    <figcaption>MHA、GQA、MQA 是同一条光谱：g = h 时是 MHA，g = 1 时是 MQA，中间 1 &lt; g &lt; h 就是 GQA。分组就是按头索引连续均分，第 i 个 Q 头与第 i // (h/g) 个 KV 头配对。</figcaption>
+  </figure>
+
+  <p>把分组放进真实的矩阵运算里，最容易困惑的两个问题是：<b>① 少掉的 KV 头是在哪一步变少的？② Q 有 32 个头、K 只有 8 个头，形状不一样怎么相乘？</b>以 <b>Llama-3-8B</b>（<code>d=4096, h=32, g=8, d_h=128</code>，每组 <code>r=4</code> 个 Q 头）为例，一步步看张量形状：</p>
+
+  <figure>
+    <div class="scroll">
+      <svg class="dg" viewBox="0 0 960 284" role="img" aria-label="Llama-3-8B 中 GQA 的张量形状流转图：W_K 和 W_V 输出维度直接变窄为 1/4，KV Cache 只存 8 个头，计算时按 5D 广播或 repeat_interleave 对齐">
+        <rect class="panel" x="12" y="12" width="936" height="260" rx="10"/>
+        <text class="h" x="28" y="36">以 Llama-3-8B 为例（d=4096, h=32 个 Q 头, g=8 个 KV 头, d_h=128, 每组 r=4）</text>
+
+        <!-- 输入 X -->
+        <rect class="b-io" x="26" y="114" width="98" height="48" rx="6"/>
+        <text class="c h" x="75" y="130">输入 X</text>
+        <text class="c m" x="75" y="149">[B, n, 4096]</text>
+
+        <path class="ln arr" d="M124,138 L144,138 L144,82 L162,82"/>
+        <path class="ln arr" d="M124,138 L144,138 L144,174 L162,174"/>
+
+        <!-- 上路：Q 投影与分组视图 -->
+        <rect class="b-seq" x="164" y="54" width="166" height="56" rx="6"/>
+        <text class="c h" x="247" y="73">乘 W<tspan dy="3" font-size="9">Q</tspan><tspan dy="-3"> [4096, 4096]</tspan></text>
+        <text class="c m" x="247" y="94">Q: [B, n, 32×128]</text>
+
+        <line class="ln arr" x1="330" y1="82" x2="354" y2="82"/>
+
+        <rect class="b-seq" x="356" y="54" width="168" height="56" rx="6"/>
+        <text class="c h" x="440" y="73">切头并按组折成 5D</text>
+        <text class="c m" x="440" y="94">[B, 8, 4, n, 128]</text>
+
+        <!-- 下路：KV 变窄投影 -->
+        <rect class="b-tok" x="164" y="146" width="166" height="56" rx="6"/>
+        <text class="c h" x="247" y="165">乘 W<tspan dy="3" font-size="9">K</tspan><tspan dy="-3">,W</tspan><tspan dy="3" font-size="9">V</tspan><tspan dy="-3"> [4096, 1024]</tspan></text>
+        <text class="c s" x="247" y="186">投影矩阵本身就只有 1/4 宽</text>
+
+        <line class="ln arr" x1="330" y1="174" x2="354" y2="174"/>
+
+        <rect class="b-tok" x="356" y="146" width="168" height="56" rx="6"/>
+        <text class="c h" x="440" y="165">切 8 头（不复制）</text>
+        <text class="c m" x="440" y="186">K,V: [B, 8, n, 128]</text>
+
+        <!-- 存入 KV cache 分支 -->
+        <line class="ln arr" x1="440" y1="202" x2="440" y2="220"/>
+        <rect class="b-pos" x="314" y="222" width="252" height="36" rx="6"/>
+        <text class="c s" x="440" y="240" style="fill:var(--pos)">直接写入 KV Cache（只存 8 头，省 75%）</text>
+
+        <!-- K,V 广播/展开对齐 -->
+        <line class="ln arr" x1="524" y1="174" x2="548" y2="174"/>
+        <rect class="b-ref" x="550" y="140" width="176" height="68" rx="6"/>
+        <text class="c h" x="638" y="159">对齐组内 4 个 Q 头</text>
+        <text class="c m" x="638" y="178">[B, 8, 1, n, 128]</text>
+        <text class="c s" x="638" y="196">广播零拷贝 / repeat_interleave</text>
+
+        <!-- 汇合计算 -->
+        <path class="ln arr" d="M524,82 L744,82 L744,126 L758,126"/>
+        <path class="ln arr" d="M726,174 L744,174 L744,154 L758,154"/>
+
+        <rect class="b-seq" x="760" y="92" width="172" height="108" rx="6"/>
+        <text class="c h" x="846" y="114">组内广播算注意力</text>
+        <text class="c m" x="846" y="136">得分 [B, 8, 4, n, n]</text>
+        <text class="c m" x="846" y="156">输出 [B, 32, n, 128]</text>
+        <text class="c s" x="846" y="178">合并回 [B, n, 4096] → W<tspan dy="3" font-size="8">O</tspan></text>
+      </svg>
+    </div>
+    <figcaption>关键认知：KV 变少发生在投影矩阵 W_K、W_V 阶段，不是先算 32 头再丢弃；KV cache 只存 8 个头，算点积时才用广播或 repeat_interleave 与同组 4 个 Q 对齐。</figcaption>
+  </figure>
+
+  <div class="tbl"><table>
+    <thead>
+      <tr><th>方案</th><th>KV 头数</th><th>W<sub>K</sub> / W<sub>V</sub> 形状</th><th>KV Cache 大小</th><th>特点与典型模型</th></tr>
+    </thead>
+    <tbody>
+      <tr><th>MHA</th><td><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>g</mi><mo>=</mo><mi>h</mi></mrow><annotation encoding="application/x-tex">g=h</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.625em;vertical-align:-0.1944em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">g</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord mathnormal">h</span></span></span></span></td><td><code>[d, d]</code></td><td>1×（基准）</td><td>每个 Q 头独立配 KV，表达力上限最高，但长上下文 decode 访存最重；GPT-3、Llama-2 7B/13B。</td></tr>
+      <tr><th>GQA</th><td><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>1</mn><mo>&lt;</mo><mi>g</mi><mo>&lt;</mo><mi>h</mi></mrow><annotation encoding="application/x-tex">1&lt;g&lt;h</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6835em;vertical-align:-0.0391em;"></span><span class="mord">1</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">&lt;</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.7335em;vertical-align:-0.1944em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">g</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">&lt;</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord mathnormal">h</span></span></span></span></td><td><code>[d, g·d_h]</code></td><td>缩小 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>h</mi><mi mathvariant="normal">/</mi><mi>g</mi></mrow><annotation encoding="application/x-tex">h/g</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathnormal">h</span><span class="mord">/</span><span class="mord mathnormal" style="margin-right:0.03588em;">g</span></span></span></span> 倍</td><td>效果几乎追平 MHA，显存和访存接近 MQA，当前开源模型标配；Llama-3 8B（32Q:8KV）、Qwen3 32B（64Q:8KV）。</td></tr>
+      <tr><th>MQA</th><td><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>g</mi><mo>=</mo><mn>1</mn></mrow><annotation encoding="application/x-tex">g=1</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.625em;vertical-align:-0.1944em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">g</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">1</span></span></span></span></td><td><code>[d, d_h]</code></td><td>缩小 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>h</mi></mrow><annotation encoding="application/x-tex">h</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord mathnormal">h</span></span></span></span> 倍</td><td>KV cache 最小、decode 最快，但所有头共用一套 KV 容易掉点且训练稳定性差；PaLM、StarCoder、Falcon-40B。</td></tr>
+    </tbody>
+  </table></div>
+
   <div class="grid2">
-    <div class="pt"><h3>为什么要多头</h3>
-      <p>一个头只能产生一种注意力分布。多头让不同的头在不同的子空间里关注不同的关系，比如有的头看前一个词，有的看句法上的主语，有的看相同的实体。每个头维度变小，总计算量和一个 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>d</mi></mrow><annotation encoding="application/x-tex">d</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord mathnormal">d</span></span></span></span> 维的单头基本相同。</p></div>
-    <div class="pt"><h3>MHA、MQA、GQA <span class="chip seq">推理优化</span></h3>
-      <p>推理时 K、V 要缓存，大小和 KV 头数成正比。<b>MQA</b>：所有 query 头共享一组 K、V，KV cache 缩小 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>h</mi></mrow><annotation encoding="application/x-tex">h</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord mathnormal">h</span></span></span></span> 倍，但效果有损。<b>GQA</b>：query 头分成 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>g</mi></mrow><annotation encoding="application/x-tex">g</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.625em;vertical-align:-0.1944em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">g</span></span></span></span> 组，每组共享一组 K、V，KV cache 缩小 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>h</mi><mi mathvariant="normal">/</mi><mi>g</mi></mrow><annotation encoding="application/x-tex">h/g</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathnormal">h</span><span class="mord">/</span><span class="mord mathnormal" style="margin-right:0.03588em;">g</span></span></span></span> 倍，效果接近 MHA。LLaMA 2 70B、LLaMA 3、Qwen 系列都用 GQA。</p></div>
+    <div class="pt"><h3>手撕易错：<code>repeat_interleave</code> vs <code>repeat</code> <span class="chip warn">高频坑</span></h3>
+      <p>把 <code>[B, g, n, d_h]</code> 展开成 <code>[B, h, n, d_h]</code> 时，必须让<b>同组头连续排列</b>：<code>[K0, K0, K0, K0, K1, K1, K1, K1]</code>，所以要用 <code>k.repeat_interleave(r, dim=1)</code>（或零拷贝 <code>k[:, :, None].expand(B, g, r, n, dh).reshape(B, h, n, dh)</code>）。如果误写成 <code>k.repeat(1, r, 1, 1)</code>，会变成交错排列 <code>[K0, K1, ..., K0, K1]</code>，加载预训练权重或张量并行切分时直接错位！工程上 PyTorch 2.5+ 可直接传 <code>F.scaled_dot_product_attention(..., enable_gqa=True)</code>，FlashAttention 内核免展开。</p></div>
+    <div class="pt"><h3>张量并行（TP）怎么按组切分 <span class="chip seq">工程必考</span></h3>
+      <p>多卡推理做张量并行时，会把 <b>KV 组完整切到不同卡上</b>：比如 Llama-3-8B（32 Q 头、8 KV 头）用 4 卡 TP，每张卡正好分 2 个 KV 头和对应的 8 个 Q 头，算完注意力零通信。如果 <code>TP &gt; g</code>（例如 8 卡跑只有 4 个 KV 头的模型），就不能再切 KV，只能在多卡间<b>复制</b>同一份 KV 头——这就是主流模型常把 <code>g</code> 设为 8（或 8 的倍数）的工程原因。</p></div>
+    <div class="pt"><h3>已训好的 MHA 怎么转成 GQA（Uptraining）</h3>
+      <p>GQA 原论文证明，不用从头重训也能把 MHA 模型改造成 GQA：把每组里原来的 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>r</mi></mrow><annotation encoding="application/x-tex">r</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.4306em;"></span><span class="mord mathnormal" style="margin-right:0.02778em;">r</span></span></span></span> 个 K 头投影权重做<b>平均池化（Mean Pooling）</b>合成 1 个 K 头，V 头同理，再用约 5% 原预训练算力继续训练（uptraining），效果就几乎恢复到 MHA 水平。</p></div>
+    <div class="pt"><h3>KV 头变少了，计算量少了吗？ <span class="chip warn">概念辨析</span></h3>
+      <p><b>注意力矩阵乘本身的计算量基本没少</b>：因为依然有 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>h</mi></mrow><annotation encoding="application/x-tex">h</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord mathnormal">h</span></span></span></span> 个 Query 头各自算 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>Q</mi><msup><mi>K</mi><mi mathvariant="normal">⊤</mi></msup></mrow><annotation encoding="application/x-tex">QK^\top</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1.0435em;vertical-align:-0.1944em;"></span><span class="mord mathnormal">Q</span><span class="mord"><span class="mord mathnormal" style="margin-right:0.07153em;">K</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.8491em;"><span style="top:-3.063em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight">⊤</span></span></span></span></span></span></span></span></span></span></span> 和加权 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>V</mi></mrow><annotation encoding="application/x-tex">V</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.22222em;">V</span></span></span></span>，总 FLOPs 只少了 <code>W_K, W_V</code> 投影那一点。GQA 真正省的是 <b>KV cache 显存占用</b> 和 <b>decode 阶段反复搬运 KV 的显存带宽</b>（访存瓶颈变成计算瓶颈前，搬运量降 4 倍，吞吐就能提近 4 倍）。</p></div>
   </div>
 </section>
 
@@ -807,7 +1020,29 @@ class MultiHeadAttention(nn.Module):
         mask = torch.tril(torch.ones(n, n, device=x.device)) if causal else None
         out = attention(q, k, v, mask)                  <span class="cm"># [B, h, n, d_h]</span>
         out = out.transpose(1, 2).contiguous().view(B, n, d)
-        return self.o(out)</code></pre>
+        return self.o(out)
+
+class GroupedQueryAttention(nn.Module):                 <span class="cm"># g=h 为 MHA, g=1 为 MQA, 1&lt;g&lt;h 为 GQA</span>
+    def __init__(self, d, h, g):
+        super().__init__()
+        assert d % h == 0 and h % g == 0
+        self.h, self.g, self.r, self.dh = h, g, h // g, d // h
+        self.wq = nn.Linear(d, h * self.dh, bias=False) <span class="cm"># [d, d]</span>
+        self.wk = nn.Linear(d, g * self.dh, bias=False) <span class="cm"># 只有 1/r 宽</span>
+        self.wv = nn.Linear(d, g * self.dh, bias=False) <span class="cm"># 只有 1/r 宽</span>
+        self.wo = nn.Linear(d, d, bias=False)
+
+    def forward(self, x, causal=True):                  <span class="cm"># x: [B, n, d]</span>
+        B, n, d = x.shape
+        q = self.wq(x).view(B, n, self.h, self.dh).transpose(1, 2)  <span class="cm"># [B, h, n, d_h]</span>
+        k = self.wk(x).view(B, n, self.g, self.dh).transpose(1, 2)  <span class="cm"># [B, g, n, d_h] ← 存 KV cache 的是它</span>
+        v = self.wv(x).view(B, n, self.g, self.dh).transpose(1, 2)  <span class="cm"># [B, g, n, d_h]</span>
+        <span class="cm"># 写法 1（显式按组对齐，注意不能用 k.repeat(1, r, 1, 1)）：</span>
+        k = k.unsqueeze(2).expand(B, self.g, self.r, n, self.dh).reshape(B, self.h, n, self.dh)
+        v = v.unsqueeze(2).expand(B, self.g, self.r, n, self.dh).reshape(B, self.h, n, self.dh)
+        mask = torch.tril(torch.ones(n, n, device=x.device)) if causal else None
+        out = attention(q, k, v, mask)                  <span class="cm"># 写法 2：PyTorch 2.5+ 直接 sdpa(q, k, v, is_causal=causal, enable_gqa=True)</span>
+        return self.wo(out.transpose(1, 2).contiguous().view(B, n, d))</code></pre>
   <p class="note">手撕常见追问：<code>transpose</code> 之后要 <code>contiguous()</code> 才能 <code>view</code>；softmax 的维度是最后一维（key）；padding mask 要广播成 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false">[</mo><mi>B</mi><mo separator="true">,</mo><mn>1</mn><mo separator="true">,</mo><mn>1</mn><mo separator="true">,</mo><mi>n</mi><mo stretchy="false">]</mo></mrow><annotation encoding="application/x-tex">[B,1,1,n]</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mopen">[</span><span class="mord mathnormal" style="margin-right:0.05017em;">B</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord">1</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord">1</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal">n</span><span class="mclose">]</span></span></span></span>；实际工程直接用 <code>F.scaled_dot_product_attention</code>，会自动走 FlashAttention，不显式存 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>n</mi><mo>×</mo><mi>n</mi></mrow><annotation encoding="application/x-tex">n\times n</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6667em;vertical-align:-0.0833em;"></span><span class="mord mathnormal">n</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">×</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.4306em;"></span><span class="mord mathnormal">n</span></span></span></span> 的分数矩阵。</p>
 </section>
 
@@ -876,8 +1111,9 @@ M834 80h400000v40h-400000z"/></svg></span></span></span><span class="vlist-s">�
     <details><summary>KV cache 是什么？为什么只缓存 K、V 不缓存 Q？</summary><div class="ans">
       <p>自回归生成时，新 token 要和所有历史 token 做注意力，历史 token 的 K、V 不会变，缓存起来就不用每步重算。每步只算新 token 的 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>q</mi></mrow><annotation encoding="application/x-tex">q</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.625em;vertical-align:-0.1944em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">q</span></span></span></span>、<span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>k</mi></mrow><annotation encoding="application/x-tex">k</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord mathnormal" style="margin-right:0.03148em;">k</span></span></span></span>、<span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>v</mi></mrow><annotation encoding="application/x-tex">v</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.4306em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">v</span></span></span></span>，把 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>k</mi></mrow><annotation encoding="application/x-tex">k</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord mathnormal" style="margin-right:0.03148em;">k</span></span></span></span>、<span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>v</mi></mrow><annotation encoding="application/x-tex">v</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.4306em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">v</span></span></span></span> 追加进缓存。</p>
       <p>Q 只在当前步用一次：历史 token 的 query 已经完成了它们的注意力计算，后面不会再用到，所以不需要缓存。</p></div></details>
-    <details><summary>MHA、MQA、GQA 有什么区别？</summary><div class="ans">
-      <p>MHA：每个 query 头有自己的 K、V。MQA：所有 query 头共享一组 K、V，KV cache 缩小 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>h</mi></mrow><annotation encoding="application/x-tex">h</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord mathnormal">h</span></span></span></span> 倍，但效果有损、训练不稳。GQA：把 query 头分成 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>g</mi></mrow><annotation encoding="application/x-tex">g</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.625em;vertical-align:-0.1944em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">g</span></span></span></span> 组，组内共享 K、V，是两者的折中，KV cache 缩小 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>h</mi><mi mathvariant="normal">/</mi><mi>g</mi></mrow><annotation encoding="application/x-tex">h/g</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathnormal">h</span><span class="mord">/</span><span class="mord mathnormal" style="margin-right:0.03588em;">g</span></span></span></span> 倍，效果接近 MHA。还可以把训好的 MHA 模型的 KV 头做平均池化，转成 GQA 后再少量训练。</p></div></details>
+    <details><summary>MHA、MQA、GQA 有什么区别？具体怎么分组？</summary><div class="ans">
+      <p>三者的区别只在 KV 头数 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>g</mi></mrow><annotation encoding="application/x-tex">g</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.625em;vertical-align:-0.1944em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">g</span></span></span></span>（Query 头数始终是 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>h</mi></mrow><annotation encoding="application/x-tex">h</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord mathnormal">h</span></span></span></span>）：MHA 是 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>g</mi><mo>=</mo><mi>h</mi></mrow><annotation encoding="application/x-tex">g=h</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.625em;vertical-align:-0.1944em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">g</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord mathnormal">h</span></span></span></span>；MQA 是 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>g</mi><mo>=</mo><mn>1</mn></mrow><annotation encoding="application/x-tex">g=1</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.625em;vertical-align:-0.1944em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">g</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">1</span></span></span></span>（全部 Q 共享 1 组 KV，KV cache 缩小 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>h</mi></mrow><annotation encoding="application/x-tex">h</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord mathnormal">h</span></span></span></span> 倍，但效果有损）；GQA 是 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>1</mn><mo>&lt;</mo><mi>g</mi><mo>&lt;</mo><mi>h</mi></mrow><annotation encoding="application/x-tex">1&lt;g&lt;h</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6835em;vertical-align:-0.0391em;"></span><span class="mord">1</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">&lt;</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.7335em;vertical-align:-0.1944em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">g</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">&lt;</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord mathnormal">h</span></span></span></span>，KV cache 缩小 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>h</mi><mi mathvariant="normal">/</mi><mi>g</mi></mrow><annotation encoding="application/x-tex">h/g</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathnormal">h</span><span class="mord">/</span><span class="mord mathnormal" style="margin-right:0.03588em;">g</span></span></span></span> 倍且效果接近 MHA。</p>
+      <p><b>分组方式</b>：线性投影阶段 <code>W_K, W_V</code> 就只投出 <code>g·d_h</code> 维（KV cache 也只存 <code>g</code> 个头）；按连续头下标每 <code>r = h/g</code> 个 Q 头划为一组（第 <code>i</code> 个 Q 头固定配第 <code>i // r</code> 组 KV），计算点积时通过 5D 广播或 <code>repeat_interleave</code>（不能用 <code>repeat</code>）对齐。省的是显存与 decode 访存带宽，注意力核心 FLOPs 基本不变。还可以对已训好的 MHA 做组内平均池化后少量 uptraining 转成 GQA。</p></div></details>
     <details><summary>残差连接和 LayerNorm 起什么作用？</summary><div class="ans">
       <p>残差提供恒等的梯度通路，让深层网络能训，同时每层只学增量。LayerNorm 把每个 token 的激活拉回稳定的尺度。原版是 Post-LN，现在是 Pre-Norm + RMSNorm，详见 <a href="/interview/basics/normalization/" target="_top">Norm</a> 一文。</p></div></details>
   </div>
