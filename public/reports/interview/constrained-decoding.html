@@ -1,0 +1,1853 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- 搜索结果跳到知识库里带侧栏的条目页,而不是这份裸 HTML -->
+<meta data-pagefind-meta="url[content]" content="/interview/basics/constrained-decoding/">
+<meta name="description" content="大模型约束解码与稳定输出 JSON 基础八股：如何让大模型稳定输出 JSON 的五层纵深防御体系（Prompt/Schema/Prefill → JSON Mode vs Structured Outputs 约束解码 → SFT/RLVR → 剥离/json_repair/Pydantic 校验 → 带报错回传自愈重试与两阶段抽取）；Logits Mask 原理与解码管线精确顺序（Mask→Temperature→Top-K/Top-P→Softmax）；形式语言表达力谱系（Trie、正则/FSM/DFA、CFG/PDA/Earley）与 JSON Schema 严格子集限制；分词边界错位（跨边界 Token、Token Healing、UTF-8 字节级自动机）；四大工程加速引擎对比（Outlines、SGLang Jump-Forward、XGrammar、llguidance）；推理退化、概率失真与投机解码/Structural Tag 协同。配双交互实验、手撕代码与 14 道高频追问。">
+<style>
+:root{color-scheme:light;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+body{margin:0}
+img{max-width:100%}
+[hidden]{display:none!important}
+</style>
+<title>约束解码与稳定输出 JSON：Logits Mask、FSM/CFG 与工程落地</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Noto+Serif+SC:wght@600;900&display=swap">
+<style>
+/* Layout: 与其他 LLMs八股页同一套规格书式单栏长文；GPU/主链路蓝色、语法状态/掩码青色、合法/收益绿色、屏蔽/风险红色、警告/退化橙色 */
+:root{
+  --bg:#EFF2F4; --surface:#FFFFFF; --surface-2:#F7F9FA;
+  --ink:#16212B; --muted:#5B6873; --line:#D3DAE0; --line-strong:#9AA6B0;
+  --seq:#2F5FD0; --seq-bg:#E3EBFB;
+  --tok:#0C8578; --tok-bg:#DBF1ED;
+  --pos:#2E7D32; --pos-bg:#E3F2E4;
+  --neg:#C2412D; --neg-bg:#FBE7E3;
+  --warn:#B0731A; --warn-bg:#F7EBD6;
+  --norm-bg:#EAEEF1;
+  --display:"Noto Serif SC","Songti SC",serif;
+  --sans:-apple-system,"PingFang SC","Hiragino Sans GB","Noto Sans SC","Microsoft YaHei",system-ui,sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#0F151B; --surface:#172029; --surface-2:#1B2530;
+  --ink:#E2E8ED; --muted:#94A2AE; --line:#2B3742; --line-strong:#536271;
+  --seq:#86A7F4; --seq-bg:#1C2A47;
+  --tok:#4CC6B6; --tok-bg:#11332F;
+  --pos:#6FCF7A; --pos-bg:#16301A;
+  --neg:#FF8A73; --neg-bg:#3B1E18;
+  --warn:#E2A851; --warn-bg:#382A13;
+  --norm-bg:#212C37;
+  color-scheme:dark;
+}}
+:root[data-theme="dark"]{
+  --bg:#0F151B; --surface:#172029; --surface-2:#1B2530;
+  --ink:#E2E8ED; --muted:#94A2AE; --line:#2B3742; --line-strong:#536271;
+  --seq:#86A7F4; --seq-bg:#1C2A47;
+  --tok:#4CC6B6; --tok-bg:#11332F;
+  --pos:#6FCF7A; --pos-bg:#16301A;
+  --neg:#FF8A73; --neg-bg:#3B1E18;
+  --warn:#E2A851; --warn-bg:#382A13;
+  --norm-bg:#212C37;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:15.5px;line-height:1.75}
+.wrap{max-width:1040px;margin:0 auto;padding-block:40px 80px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:flex;flex-direction:column;gap:56px}
+h1,h2,h3{font-family:var(--display);text-wrap:balance;margin:0;line-height:1.3}
+h1{font-size:clamp(28px,5vw,44px);font-weight:900;letter-spacing:.01em}
+h2{font-size:clamp(22px,3.2vw,28px);font-weight:900}
+h3{font-size:19px;font-weight:600}
+p{margin:0;max-width:68ch}
+code,.mono{font-family:var(--mono);font-size:.9em}
+a{color:var(--seq)}
+a:focus-visible,summary:focus-visible{outline:2px solid var(--seq);outline-offset:3px;border-radius:4px}
+.eyebrow{font-family:var(--mono);font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.stack{display:flex;flex-direction:column;gap:16px}
+.sec-head{display:flex;flex-direction:column;gap:6px;border-top:2px solid var(--ink);padding-top:14px}
+
+header{display:flex;flex-direction:column;gap:18px}
+.lede{font-size:17px;color:var(--muted);max-width:64ch}
+.toc{display:flex;flex-wrap:wrap;gap:8px}
+.toc a{font-size:13.5px;text-decoration:none;color:var(--ink);border:1px solid var(--line);background:var(--surface);padding:4px 12px;border-radius:999px}
+.toc a:hover{border-color:var(--ink)}
+
+.recite{background:var(--surface);border:1px solid var(--line);border-left:4px solid var(--ink);padding:20px 22px;display:flex;flex-direction:column;gap:12px}
+.recite p{max-width:none}
+mark{background:var(--warn-bg);color:inherit;padding:0 3px;border-radius:3px}
+
+figure{margin:0;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:12px}
+.scroll{overflow-x:auto}
+.dg{display:block;width:100%;min-width:760px;height:auto}
+figcaption{font-size:13.5px;color:var(--muted)}
+.dg text{fill:var(--ink);font-family:var(--sans);font-size:12.5px}
+.dg .c{text-anchor:middle;dominant-baseline:central}
+.dg .s{font-size:11.5px;fill:var(--muted)}
+.dg .h{font-weight:700;font-size:13.5px}
+.dg .m{font-family:var(--mono);font-size:11.5px}
+.dg rect{stroke-width:1.2}
+.b-io{fill:var(--surface);stroke:var(--ink)}
+.b-seq{fill:var(--seq-bg);stroke:var(--seq)}
+.b-tok{fill:var(--tok-bg);stroke:var(--tok)}
+.b-pos{fill:var(--pos-bg);stroke:var(--pos)}
+.b-neg{fill:var(--neg-bg);stroke:var(--neg)}
+.b-ref{fill:var(--warn-bg);stroke:var(--warn)}
+.panel{fill:var(--surface-2);stroke:var(--line)}
+.ln{stroke:var(--muted);stroke-width:1.3;fill:none}
+.ln-seq{stroke:var(--seq);stroke-width:1.6;fill:none}
+.ln-tok{stroke:var(--tok);stroke-width:1.6;fill:none}
+.ln-pos{stroke:var(--pos);stroke-width:1.6;fill:none}
+.ln-warn{stroke:var(--warn);stroke-width:1.5;fill:none;stroke-dasharray:5 3}
+.ln-neg{stroke:var(--neg);stroke-width:1.5;fill:none;stroke-dasharray:4 3}
+.arr{marker-end:url(#ah)}
+.arr-seq{marker-end:url(#ah-seq)}
+.arr-tok{marker-end:url(#ah-tok)}
+.ahp{fill:var(--muted)}
+.dg .gd{stroke:var(--line-strong);stroke-width:1;stroke-dasharray:3 3}
+.dg .ax{stroke:var(--ink);stroke-width:1.2}
+
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.pt{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px 18px;display:flex;flex-direction:column;gap:8px;min-width:0}
+.pt h3{font-family:var(--sans);font-size:15.5px;font-weight:700;display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0}
+.pt p,.pt li{font-size:14.5px;line-height:1.7}
+.pt ul{margin:0;padding-left:1.2em;display:flex;flex-direction:column;gap:4px}
+.chip{font-family:var(--mono);font-size:11px;font-weight:600;padding:1px 7px;border-radius:4px;border:1px solid;letter-spacing:.03em}
+.chip.seq{color:var(--seq);border-color:var(--seq);background:var(--seq-bg)}
+.chip.tok{color:var(--tok);border-color:var(--tok);background:var(--tok-bg)}
+.chip.pos{color:var(--pos);border-color:var(--pos);background:var(--pos-bg)}
+.chip.neg{color:var(--neg);border-color:var(--neg);background:var(--neg-bg)}
+.chip.warn{color:var(--warn);border-color:var(--warn);background:var(--warn-bg)}
+.note{font-size:14px;color:var(--muted);border:1px dashed var(--line-strong);border-radius:8px;padding:12px 14px;max-width:none}
+
+.scroll,.tbl,.fo{position:relative}
+.fo{width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;text-align:center;font-family:var(--sans);font-size:12.5px;line-height:1.28;color:var(--ink);padding:4px 8px}
+.fo .fs,.fo.fs{font-size:11.5px;color:var(--muted)}
+.formula{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:14px 18px;overflow-x:auto;font-family:var(--mono);font-size:14px;line-height:1.85;text-align:center}
+.formula .eq-main{font-size:15px;font-weight:600;color:var(--ink)}
+.formula .eq-sub{font-size:12.5px;color:var(--muted);margin-top:4px;font-family:var(--sans)}
+
+.terms{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.term{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:12px 16px;display:flex;flex-direction:column;gap:4px;min-width:0}
+.term .k{font-family:var(--mono);font-size:12px;color:var(--muted)}
+.term p{font-size:14.5px}
+pre{margin:0;font-family:var(--mono);font-size:12.5px;line-height:1.6;background:var(--surface-2);border:1px solid var(--line);border-radius:8px;padding:12px 14px;overflow-x:auto}
+pre .cm{color:var(--muted)}
+pre .kw{color:var(--seq);font-weight:600}
+pre .fn{color:var(--tok);font-weight:600}
+pre .st{color:var(--pos)}
+
+.tbl{overflow-x:auto;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+table{border-collapse:collapse;width:100%;min-width:700px;font-size:13.5px;line-height:1.55}
+th,td{text-align:left;vertical-align:top;padding:9px 12px;border-bottom:1px solid var(--line)}
+thead th{font-family:var(--mono);font-size:12px;font-weight:600;letter-spacing:.04em;color:var(--muted);background:var(--surface-2)}
+tbody th{font-weight:700;white-space:nowrap}
+tr:last-child th,tr:last-child td{border-bottom:0}
+td.num,th.num{font-family:var(--mono);font-variant-numeric:tabular-nums;text-align:right}
+.posv{color:var(--pos);font-weight:600}
+.negv{color:var(--neg);font-weight:600}
+.warnv{color:var(--warn);font-weight:600}
+
+/* token stream box */
+.tok-stream{display:flex;flex-wrap:wrap;gap:6px;padding:12px 14px;background:var(--surface-2);border:1px solid var(--line);border-radius:8px;font-family:var(--mono);font-size:13px;align-items:center;min-height:48px}
+.tok-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:5px;border:1px solid var(--line-strong);background:var(--surface)}
+.tok-pill.gen{border-color:var(--seq);background:var(--seq-bg);color:var(--ink)}
+.tok-pill.jmp{border-color:var(--tok);background:var(--tok-bg);color:var(--ink)}
+.tok-pill.cur{border-color:var(--warn);background:var(--warn-bg);font-weight:700}
+.tok-pill .sub{font-size:10px;color:var(--muted)}
+
+/* candidate probability bar */
+.cand-list{display:flex;flex-direction:column;gap:8px}
+.cand{display:grid;grid-template-columns:130px 72px 1fr 110px;gap:10px;align-items:center;padding:7px 10px;border:1px solid var(--line);border-radius:7px;background:var(--surface-2);font-size:13px}
+.cand.masked{opacity:.58;border-style:dashed;border-color:var(--neg)}
+.cand.picked{border-color:var(--pos);background:var(--pos-bg)}
+.cand.crash{border-color:var(--neg);background:var(--neg-bg)}
+.cand .tk{font-family:var(--mono);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cand .lg{font-family:var(--mono);font-size:12px;color:var(--muted);text-align:right;font-variant-numeric:tabular-nums}
+.cand .barwrap{height:12px;background:var(--surface);border:1px solid var(--line);border-radius:4px;overflow:hidden}
+.cand .bar{height:100%;transition:width .2s ease}
+.cand .bar.ok{background:var(--seq)}
+.cand .bar.win{background:var(--pos)}
+.cand .bar.no{background:var(--neg)}
+.cand .st{font-family:var(--mono);font-size:11.5px;text-align:right;font-variant-numeric:tabular-nums}
+
+/* lab */
+.lab{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:18px;display:flex;flex-direction:column;gap:16px}
+.lab h3{font-family:var(--sans);font-size:15.5px;font-weight:700}
+.row{display:flex;flex-wrap:wrap;gap:12px 18px;align-items:flex-end}
+.fld{display:flex;flex-direction:column;gap:3px;font-family:var(--mono);font-size:11.5px;color:var(--muted)}
+.fld input[type=range]{width:170px;max-width:70vw}
+.fld select{font:inherit;font-family:var(--mono);font-size:13px;padding:4px 8px;border:1px solid var(--line-strong);border-radius:6px;background:var(--surface-2);color:var(--ink)}
+input:focus-visible,select:focus-visible{outline:2px solid var(--seq);outline-offset:1px}
+.chk{display:flex;gap:6px;align-items:center;font-size:13.5px;cursor:pointer}
+.seg{display:flex;gap:6px;flex-wrap:wrap}
+.seg button[aria-pressed=true]{border-color:var(--ink);background:var(--surface-2);font-weight:700}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:12.5px;color:var(--muted)}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px;border:1px solid var(--line-strong)}
+.verdict{font-size:14px;border-left:3px solid var(--warn);padding:8px 12px;background:var(--warn-bg);border-radius:0 6px 6px 0}
+.verdict.ok{border-left-color:var(--pos);background:var(--pos-bg)}
+.verdict.err{border-left-color:var(--neg);background:var(--neg-bg)}
+.kpi-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.kpi{background:var(--surface-2);border:1px solid var(--line);border-radius:8px;padding:10px 12px;display:flex;flex-direction:column;gap:2px}
+.kpi .kl{font-family:var(--mono);font-size:11px;color:var(--muted)}
+.kpi .kv{font-family:var(--mono);font-size:18px;font-weight:600;font-variant-numeric:tabular-nums}
+.kpi .ks{font-size:12px;color:var(--muted)}
+
+.qa{display:flex;flex-direction:column;gap:10px}
+details{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:0 18px}
+summary{cursor:pointer;padding:14px 0;font-weight:700;font-size:15px;list-style:none;display:flex;gap:10px}
+summary::-webkit-details-marker{display:none}
+summary::before{content:"+";font-family:var(--mono);color:var(--muted);width:14px;flex:none}
+details[open] summary::before{content:"−"}
+details .ans{padding:0 0 16px 24px;display:flex;flex-direction:column;gap:8px;font-size:14.5px}
+.tools{display:flex;gap:8px;flex-wrap:wrap}
+button{font:inherit;font-size:13px;border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);padding:5px 12px;border-radius:6px;cursor:pointer}
+button:hover{border-color:var(--ink)}
+button:focus-visible{outline:2px solid var(--seq);outline-offset:2px}
+button:disabled{opacity:.45;cursor:default}
+
+ol.tpl{margin:0;padding-left:1.4em;display:flex;flex-direction:column;gap:8px;max-width:72ch}
+ol.tpl b{font-weight:700}
+.src{font-size:13px;color:var(--muted)}
+.src ul{margin:6px 0 0;padding-left:1.2em}
+
+@media (max-width:760px){
+  .grid2,.grid3,.terms{grid-template-columns:1fr}
+  .kpi-row{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .cand{grid-template-columns:100px 58px 1fr 90px;gap:6px;font-size:12px}
+}
+html{scroll-behavior:smooth}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+p code,li code,td code,.ans code,summary code,figcaption code{overflow-wrap:anywhere}
+</style>
+</head>
+<body data-pagefind-body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="ahp"/></marker>
+    <marker id="ah-seq" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--seq)"/></marker>
+    <marker id="ah-tok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--tok)"/></marker>
+  </defs>
+</svg>
+
+<div class="wrap">
+
+<header>
+  <div class="eyebrow">大模型面试八股 · 基础知识篇</div>
+  <h1>约束解码与稳定输出 JSON：Logits Mask、FSM/CFG 与工程落地</h1>
+  <p class="lede">面试里最经典的开场之一是“<b>怎么让大模型稳定输出 JSON？</b>”——只靠 Prompt 喊“只输出合法 JSON”，线上总有千分之一的概率冒出多余寒暄、Markdown 围栏、未转义引号、字段名漂移或 <code>max_tokens</code> 截断。生产级解法是<b>五层纵深防御</b>（Schema 设计与 Prefill → 推理侧约束解码 → SFT/RLVR → 容错解析与强校验 → 带报错自愈重试与两阶段抽取），而把语法合法率从 99% 拉到数学意义上 100% 的底座正是<b>约束解码（Constrained Decoding）</b>。本文先系统拆解“稳定输出 JSON”的工程全景与 JSON Mode / Structured Outputs 选型，再深入约束解码底层的四个硬骨头：15 万词表怎么在几十微秒内算完掩码、字符级语法和 BPE Token 怎么对齐、强加掩码为何会伤害推理能力与扭曲分布，以及如何与 Jump-Forward、投机解码和 <code>&lt;think&gt;</code> 标签协同。配双交互实验、手撕代码与 14 道高频追问。</p>
+  <nav class="toc" aria-label="目录">
+    <a href="#recite">背诵版</a><a href="#stable-json">稳定输出 JSON</a><a href="#pipeline">原理与管线</a><a href="#hierarchy">形式语言谱系</a><a href="#token-gap">分词边界错位</a><a href="#lab1">逐步掩码实验</a><a href="#engines">四大引擎与加速</a><a href="#lab2">延迟与吞吐实验</a><a href="#pitfalls">隐藏代价与系统坑</a><a href="#code">手撕代码</a><a href="#qa">高频追问</a><a href="#tpl">答题模板</a>
+  </nav>
+</header>
+
+<!-- ==================== 1. 30 秒背诵版 ==================== -->
+<section id="recite" class="stack">
+  <div class="sec-head"><span class="eyebrow">先给结论</span><h2>30 秒背诵版</h2></div>
+  <div class="recite">
+    <p><b>怎么让大模型稳定输出 JSON（五层纵深防御）</b>：工程上从不单押某一步，而是五层叠加——<b>① 输入层减熵</b>（Schema 扁平化、<code>reasoning</code> 字段置前、正反 Few-shot、低温采样、支持时用 Assistant Prefill 预填 <code>{</code> 掐死寒暄与 <code>```json</code> 围栏）；<b>② 推理层硬约束</b>（优先 <code>Structured Outputs / strict: true</code> 或带约束解码的 Tool Calling，而非只保语法不保字段的 <code>JSON Mode</code>）；<b>③ 模型层对齐</b>（小模型/私有化用业务 Schema 做 SFT 或以解析/Pydantic 校验当 RLVR 格式奖励）；<b>④ 消费层防御</b>（剥离 <code>&lt;think&gt;</code> 和围栏 → 轻量 <code>json_repair</code> 修尾逗号/转义 → Pydantic/Zod 强校验并严查 <code>finish_reason != "length"</code>）；<b>⑤ 兜底层闭环</b>（把精确校验报错回传模型做 1–2 轮自愈重试，复杂推理改“先自由思考 + 小模型约束抽取”两阶段）。</p>
+    <p><b>约束解码核心定义与插入位置</b>：约束解码（Constrained / Guided Decoding）是在自回归解码的 <b>LM Head 输出 logits 之后、Softmax 与 Top-K / Top-P 采样之前</b>，依据形式约束（枚举、正则、JSON Schema、EBNF/CFG）维护语法状态，将非法 token 的 logit 设为 <code>-inf</code>（概率归零），再重归一化采样并推进状态机。<mark>必须先 Grammar Mask，再做 Top-K / Top-P</mark>，否则 Top-K 裁完后再 Mask 可能全剩 <code>-inf</code> 导致 <code>NaN</code> 崩溃。</p>
+    <p><b>三代工程加速与四个深水点</b>：15 万词表每步暴力遍历耗时数十毫秒，工业界演化出 <b>Outlines</b>（DFA 预索引）、<b>SGLang</b>（Compressed FSM / Jump-Forward 跳步）以及主力 <b>XGrammar</b>（99%+ 上下文无关词表离线预编位图 + &lt;1% 上下文相关词表在线查栈 + 19 KB Bitmask + CPU-GPU Overlap 压到 ~40μs）与 <b>llguidance</b>（增量 Earley + 词表 Trie 剪枝，毫秒级冷启动）。面试拉开差距的四个深水点：① <b>分词边界错位</b>（跨边界 BPE token 复合转移、UTF-8 字节级自动机、Token Healing）；② <b>推理退化</b>（<i>Let Me Speak Freely?</i>，用 <code>reasoning</code> 置前或 <code>&lt;think&gt;</code> 后触发约束）；③ <b>局部掩码 ≠ 全局条件分布</b>（Myopic Bias，前沿用 SMC）；④ <b>投机解码持久栈回滚</b>与 <b>Structural Tag</b> 动态触发。</p>
+  </div>
+</section>
+
+<!-- ==================== 2. 稳定输出 JSON 八股全景 ==================== -->
+<section id="stable-json" class="stack">
+  <div class="sec-head"><span class="eyebrow">高频工程必考</span><h2>如何让大模型稳定输出 JSON：五层纵深防御与模式选型</h2></div>
+  <p>在业务落地与算法面试中，“如何让 LLM 稳定输出 JSON？”往往是整场结构化输出追问的入口。只答“写清楚 Prompt”或只答“开约束解码”都不够全面——前者压不掉长尾格式错误，后者管不了语义幻觉与 <code>max_tokens</code> 截断。成熟的线上方案需要针对 JSON 的典型失败模式，搭建<b>五层纵深防御体系</b>：</p>
+
+  <div class="grid2">
+    <div class="pt">
+      <h3>先摸清敌人：大模型输出 JSON 的 6 类典型坏例<span class="chip neg">失效根因</span></h3>
+      <ul>
+        <li><b>废话与围栏包裹</b>：开头加“好的，以下是 JSON：”或包在 <code>```json ... ```</code> 里，直接 <code>json.loads()</code> 报错。</li>
+        <li><b>语法细节串味</b>：把 Python 习惯带进 JSON——单引号键名、末尾多余逗号（trailing comma）、<code>True/False/None</code>、<code>// 注释</code>、字符串里直接吐未转义双引号或裸换行符。</li>
+        <li><b>字段名与类型漂移</b>：Schema 要 <code>city</code> 模型写 <code>location</code>；要整数 <code>12</code> 模型吐 <code>"12"</code> 或 <code>"12°C"</code>；缺必填键或擅自加字段。</li>
+        <li><b><code>max_tokens</code> 截断残缺</b>：模型废话太长或陷入复读循环，在到达长度上限时硬切，尾巴少了 <code>"}]}</code>——<b>连约束解码也救不了长度截断！</b></li>
+        <li><b>思考块混入</b>：推理模型把 <code>&lt;think&gt;...&lt;/think&gt;</code> 放在正文前，未切分就直接解析导致失败。</li>
+        <li><b>JSON Mode 无限空格死循环</b>：开启旧版 JSON Mode 却没在 Prompt 里显式提到 “JSON” 或允许任意空白字符时，模型有时会一直生成空白符直到打满上下文。</li>
+      </ul>
+    </div>
+    <div class="pt">
+      <h3>核心选型对照：别把 JSON Mode 当成 Structured Outputs！<span class="chip seq">必考区分</span></h3>
+      <p>面试官极爱追问 <code>json_object</code>（JSON Mode）和 <code>json_schema + strict: true</code>（Structured Outputs）的本质差别：</p>
+      <ul>
+        <li><b>JSON Mode（<code>type: "json_object"</code>）</b>：底层只挂了一个<b>通用 JSON 语法</b>。它只保证输出能过 <code>json.loads()</code>，<b>完全不保证字段名、必填项、类型或枚举符合你的 Schema</b>！模型吐一个空对象 <code>{}</code> 或乱起键名它都放行；而且 OpenAI 明确要求 Prompt 中必须出现 "JSON" 一词，否则会直接报错或陷入无限空白符循环。</li>
+        <li><b>Structured Outputs（<code>type: "json_schema", strict: true</code>）</b>：底层把你的具体 JSON Schema 编译成专属自动机（约束解码），数学上 <b>100% 保证语法合法 + 字段齐全 + 类型/枚举精确匹配</b>，但要求遵守严格子集限制（<code>additionalProperties: false</code>、全必填等）。</li>
+        <li><b>Tool / Function Calling（<code>strict: true</code>）</b>：在需要“让模型先决定做不做/选哪个结构，再填参数”或兼容未开放 <code>json_schema</code> 的旧模型时，把目标 JSON 定义成单个虚拟工具的 <code>parameters</code> 并强制 <code>tool_choice</code> 调用。</li>
+      </ul>
+    </div>
+  </div>
+
+  <figure>
+    <div class="scroll">
+      <svg class="dg" viewBox="0 0 920 262" role="img" aria-label="大模型稳定输出 JSON 的五层纵深防御体系图">
+        <rect class="panel" x="12" y="12" width="896" height="238" rx="10"/>
+        <text x="26" y="34" class="h" style="fill:var(--ink)">生产级“稳定输出 JSON”五层纵深防御漏斗（事前减熵 → 事中硬约束 → 事后防御与自愈）</text>
+
+        <!-- L1 -->
+        <rect class="b-io" x="26" y="54" width="162" height="148" rx="7"/>
+        <foreignObject x="26" y="54" width="162" height="148"><div class="fo" style="justify-content:flex-start;padding-top:10px;gap:5px">
+          <span class="chip seq">L1 输入与 Schema</span>
+          <b>事前减熵</b>
+          <span class="fs">扁平化 Schema<br><code>reasoning</code> 放前面<br>Few-shot + 低温<br>Prefill 预填 <code>{</code></span>
+        </div></foreignObject>
+
+        <!-- L2 -->
+        <rect class="b-tok" x="204" y="54" width="170" height="148" rx="7"/>
+        <foreignObject x="204" y="54" width="170" height="148"><div class="fo" style="justify-content:flex-start;padding-top:10px;gap:5px">
+          <span class="chip tok">L2 推理硬约束</span>
+          <b>约束解码 100%</b>
+          <span class="fs">Structured Outputs<br><code>strict: true</code><br>XGrammar / llguidance<br>（语法与类型零出错）</span>
+        </div></foreignObject>
+
+        <!-- L3 -->
+        <rect class="b-seq" x="390" y="54" width="158" height="148" rx="7"/>
+        <foreignObject x="390" y="54" width="158" height="148"><div class="fo" style="justify-content:flex-start;padding-top:10px;gap:5px">
+          <span class="chip seq">L3 模型对齐</span>
+          <b>SFT / RLVR</b>
+          <span class="fs">小模型私有化必做<br>Schema SFT 样本<br>Pydantic 校验当<br>Format Reward</span>
+        </div></foreignObject>
+
+        <!-- L4 -->
+        <rect class="b-pos" x="564" y="54" width="162" height="148" rx="7"/>
+        <foreignObject x="564" y="54" width="162" height="148"><div class="fo" style="justify-content:flex-start;padding-top:10px;gap:5px">
+          <span class="chip pos">L4 解析与强校验</span>
+          <b>容错 + 验真</b>
+          <span class="fs">剥 <code>&lt;think&gt;</code> 与围栏<br><code>json_repair</code> 修小错<br>Pydantic/Zod 校验<br>查 <code>finish_reason</code></span>
+        </div></foreignObject>
+
+        <!-- L5 -->
+        <rect class="b-ref" x="742" y="54" width="152" height="148" rx="7"/>
+        <foreignObject x="742" y="54" width="152" height="148"><div class="fo" style="justify-content:flex-start;padding-top:10px;gap:5px">
+          <span class="chip warn">L5 自愈与降级</span>
+          <b>闭环兜底</b>
+          <span class="fs">带精确报错自愈重试<br>（限 1–2 次）<br>两阶段思考+抽取<br>规则/队列降级</span>
+        </div></foreignObject>
+
+        <!-- Arrows -->
+        <line x1="188" y1="128" x2="202" y2="128" class="ln arr"/>
+        <line x1="374" y1="128" x2="388" y2="128" class="ln arr"/>
+        <line x1="548" y1="128" x2="562" y2="128" class="ln arr"/>
+        <line x1="726" y1="128" x2="740" y2="128" class="ln arr"/>
+
+        <!-- Feedback arrow from L5 back to L1/L2 -->
+        <path d="M 818 202 L 818 230 L 289 230 L 289 204" class="ln-warn arr"/>
+        <text x="554" y="224" class="c m" style="fill:var(--warn)">校验失败回传 ValidationError → 针对性自愈重试（而非盲目重放原请求）</text>
+      </svg>
+    </div>
+    <figcaption>工业界稳定输出 JSON 的完整闭环：L2 约束解码解决“100% 语法与结构合法”，L1+L3 解决“不伤推理且贴合分布”，L4+L5 解决“长度截断、语义越界与旧模型兼容”。</figcaption>
+  </figure>
+
+  <div class="tbl">
+    <table>
+      <thead>
+        <tr>
+          <th>方案</th>
+          <th>JSON 语法合法</th>
+          <th>Schema 字段/类型保证</th>
+          <th>推理能力影响</th>
+          <th>延迟与成本</th>
+          <th>适用场景与关键注意</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th>纯 Prompt + 正则/修复解析</th>
+          <td class="warnv">~95%–99.5%</td>
+          <td class="negv">无硬保证</td>
+          <td class="posv">无额外伤害</td>
+          <td>最低</td>
+          <td>原型验证或不支持约束的旧接口；线上高并发串联流程必出长尾故障</td>
+        </tr>
+        <tr>
+          <th>Assistant Prefill（预填 <code>{</code>）</th>
+          <td class="warnv">~98%–99.8%</td>
+          <td class="negv">无硬保证</td>
+          <td class="posv">低</td>
+          <td>零额外开销</td>
+          <td>彻底消除寒暄和 <code>```json</code> 围栏；但无法防中间语法错，且部分推理模型不支持</td>
+        </tr>
+        <tr>
+          <th>JSON Mode（<code>json_object</code>）</th>
+          <td class="posv">~100%（除截断）</td>
+          <td class="negv">不保证字段与类型</td>
+          <td>低</td>
+          <td>近零额外开销</td>
+          <td>Schema 极动态/无法提前确定时；Prompt 必须写 “JSON” 防止无限空格</td>
+        </tr>
+        <tr>
+          <th>Structured Outputs（<code>json_schema</code> strict）</th>
+          <td class="posv">100%（除截断）</td>
+          <td class="posv">100% 匹配 Schema</td>
+          <td class="warnv">直接套死易掉点（需 <code>reasoning</code> 置前）</td>
+          <td>XGrammar/llguidance 近零开销</td>
+          <td><b>生产首选主力</b>：字段固定、需要强类型契约的抽取、路由、表单、Agent 状态</td>
+        </tr>
+        <tr>
+          <th>两阶段：自由推理 → 小模型严格抽取</th>
+          <td class="posv">100%（除截断）</td>
+          <td class="posv">100% 匹配 Schema</td>
+          <td class="posv">完全无损（最优）</td>
+          <td class="warnv">多一次轻量调用</td>
+          <td>数学/复杂代码/深度分析等高难推理任务，兼得最高准确率与 100% 合法 JSON</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>表内五大方案逐一实现：底层机制与最小工程代码</h3>
+  <p>面试官经常接着问：“你说这五种方案，每一种在服务端和业务代码里到底是怎么落地的？”下面把表里五个方案的<b>底层原理</b>与<b>工程代码骨架</b>逐一摊开：</p>
+
+  <div class="grid2">
+    <div class="pt">
+      <h3>方案 1：纯 Prompt + 剥离修复 + 报错自愈重试<span class="chip warn">应用侧闭环</span></h3>
+      <p><b>实现机制</b>：不改推理引擎采样，全靠<b>输入侧强引导</b>（字段定义 + 禁围栏 + Few-shot + 低 <code>temperature</code>）叠加<b>消费侧四步防御</b>：① 查 <code>finish_reason</code> 防截断；② 正则剥离 <code>&lt;think&gt;</code> 与 <code>```json</code> 围栏并截取最外层 <code>{...}</code>；③ <code>json.loads</code> 失败时用 <code>json_repair</code> 修尾逗号/单引号/未转义换行；④ Pydantic 校验，失败则把 <code>ValidationError</code> 回传模型重试（1–2 次上限）。</p>
+<pre><span class="kw">import</span> re, json
+<span class="kw">from</span> json_repair <span class="kw">import</span> loads <span class="kw">as</span> repair_loads
+<span class="kw">from</span> pydantic <span class="kw">import</span> BaseModel, ValidationError
+
+<span class="kw">class</span> <span class="fn">Weather</span>(BaseModel):
+    city: str; temp: int; unit: str
+
+<span class="kw">def</span> <span class="fn">extract_json</span>(text: str) -&gt; str:
+    text = re.sub(r<span class="st">"&lt;think&gt;.*?&lt;/think&gt;"</span>, <span class="st">""</span>, text, flags=re.S)
+    m = re.search(r<span class="st">"```(?:json)?\s*([\s\S]*?)```"</span>, text)
+    s = m.group(1) <span class="kw">if</span> m <span class="kw">else</span> text
+    i, j = s.find(<span class="st">"{"</span>), s.rfind(<span class="st">"}"</span>)
+    <span class="kw">return</span> s[i:j+1] <span class="kw">if</span> i != -1 <span class="kw">and</span> j &gt; i <span class="kw">else</span> s
+
+<span class="kw">def</span> <span class="fn">call_with_retry</span>(client, msgs, max_retry=2):
+    <span class="kw">for</span> _ <span class="kw">in</span> range(max_retry + 1):
+        r = client.chat.completions.create(
+            model=<span class="st">"qwen3-8b"</span>, messages=msgs, temperature=0.1)
+        <span class="kw">if</span> r.choices[0].finish_reason == <span class="st">"length"</span>:
+            <span class="kw">raise</span> RuntimeError(<span class="st">"被 max_tokens 截断，勿强修"</span>)
+        raw = extract_json(r.choices[0].message.content)
+        <span class="kw">try</span>:
+            <span class="kw">try</span>: data = json.loads(raw)
+            <span class="kw">except</span> json.JSONDecodeError: data = repair_loads(raw)
+            <span class="kw">return</span> Weather.model_validate(data)
+        <span class="kw">except</span> (ValueError, ValidationError) <span class="kw">as</span> e:
+            <span class="cm"># 定向自愈：把原输出与精确报错回传模型</span>
+            msgs += [{<span class="st">"role"</span>: <span class="st">"assistant"</span>, <span class="st">"content"</span>: raw},
+                     {<span class="st">"role"</span>: <span class="st">"user"</span>, <span class="st">"content"</span>: f<span class="st">"校验失败:{e}，仅修正JSON"</span>}]
+    <span class="kw">raise</span> RuntimeError(<span class="st">"重试耗尽，触发业务降级"</span>)</pre>
+    </div>
+
+    <div class="pt">
+      <h3>方案 2：Assistant Prefill（响应预填充 <code>{</code>）<span class="chip seq">续写诱导</span></h3>
+      <p><b>实现机制</b>：利用 LLM 自回归续写特性，在 <code>messages</code> 末尾手动塞一条 <code>role="assistant"</code> 的不完整开头（如 <code>"{"</code> 或 <code>"{\"reasoning\": \""</code>）。推理服务渲染 Chat Template 时关闭末轮结束符（<code>continue_final_message=True</code>），模型只能把 <code>{</code> 当作自己刚生成的首 token 往下续写，直接从物理上消灭“好的”寒暄和 <code>```json</code> 围栏。</p>
+      <p><b>必踩坑</b>：接口返回值<b>不包含</b>预填前缀，解析前必须手动拼回 <code>prefix + content</code>；且 OpenAI 标准 Chat API 与部分原生思考模型不支持 assistant prefill（Anthropic / vLLM / SGLang / DeepSeek Beta 支持）。</p>
+<pre><span class="cm"># 例：vLLM / SGLang OpenAI 兼容接口 + Anthropic 均支持</span>
+prefix = <span class="st">'{"city": "'</span>          <span class="cm"># 也可只预填 "{"</span>
+msgs = [
+    {<span class="st">"role"</span>: <span class="st">"system"</span>, <span class="st">"content"</span>: <span class="st">"仅输出 Weather JSON"</span>},
+    {<span class="st">"role"</span>: <span class="st">"user"</span>,   <span class="st">"content"</span>: <span class="st">"北京今天 12 摄氏度"</span>},
+    {<span class="st">"role"</span>: <span class="st">"assistant"</span>, <span class="st">"content"</span>: prefix},
+]
+resp = client.chat.completions.create(
+    model=<span class="st">"qwen3-8b"</span>,
+    messages=msgs,
+    temperature=0.0,
+    <span class="cm"># 关键参数：渲染模板时不在 assistant 末尾加 &lt;|im_end|&gt;</span>
+    extra_body={
+        <span class="st">"continue_final_message"</span>: True,
+        <span class="st">"add_generation_prompt"</span>: False,
+    },
+)
+<span class="cm"># 必须把预填前缀拼回来再解析！</span>
+full_json = prefix + resp.choices[0].message.content
+obj = Weather.model_validate_json(full_json)</pre>
+    </div>
+
+    <div class="pt">
+      <h3>方案 3：JSON Mode（<code>type: "json_object"</code>）<span class="chip tok">通用 JSON 文法</span></h3>
+      <p><b>实现机制</b>：服务端底层挂了一套<b>与业务无关的通用 JSON 语法（RFC 8259 CFG）</b>，每步解码通过 Logits Mask 禁掉破坏通用 JSON 语法的 token，保证生成到 <code>EOS</code> 时一定是合法 JSON。但它<b>完全不知道你要哪些字段与类型</b>，因此本质是“通用语法约束 + Prompt 软约定 Schema”。</p>
+      <p><b>必踩坑</b>：① Prompt 必须显式包含 <code>"JSON"</code> 字样与字段定义（OpenAI 强制校验，否则 400 或陷入无限空白符）；② 解析后仍需 Pydantic 强校验字段与类型。</p>
+<pre>resp = client.chat.completions.create(
+    model=<span class="st">"gpt-4o-mini"</span>,
+    <span class="cm"># 开启通用 JSON 语法掩码（只保语法，不保业务字段）</span>
+    response_format={<span class="st">"type"</span>: <span class="st">"json_object"</span>},
+    messages=[
+        {<span class="st">"role"</span>: <span class="st">"system"</span>,
+         <span class="st">"content"</span>: <span class="st">'输出 JSON，含字段 city(str), temp(int), unit("c"|"f")'</span>},
+        {<span class="st">"role"</span>: <span class="st">"user"</span>, <span class="st">"content"</span>: <span class="st">"北京今天 12 摄氏度"</span>},
+    ],
+    temperature=0.0,
+)
+<span class="kw">assert</span> resp.choices[0].finish_reason == <span class="st">"stop"</span>
+<span class="cm"># JSON Mode 可能吐出 {} 或字段错位，必须二次 Schema 校验！</span>
+obj = Weather.model_validate_json(resp.choices[0].message.content)</pre>
+    </div>
+
+    <div class="pt">
+      <h3>方案 4：Structured Outputs（<code>json_schema + strict: true</code>）<span class="chip pos">专属自动机约束</span></h3>
+      <p><b>实现机制</b>：服务端把你的<b>具体 JSON Schema</b> 编译成专属自动机（XGrammar PDA 或 llguidance Earley+Trie，并按 Schema Hash 缓存），每步采样前用 Bitmask Kernel 把所有违反<b>键名、字段顺序、数据类型、枚举值</b>的 token 置为 <code>-inf</code>（底层细节见下文第 3–6 节）。</p>
+      <p><b>关键写法</b>：① 必须 <code>strict: True</code> + <code>additionalProperties: False</code> + 全部属性进 <code>required</code>；② 需要推理时把 <code>reasoning</code> 放第一个字段；③ 自部署 vLLM/SGLang 传相同 <code>response_format</code> 即可自动路由到 XGrammar/llguidance。</p>
+<pre><span class="kw">from</span> typing <span class="kw">import</span> Literal
+<span class="kw">from</span> pydantic <span class="kw">import</span> BaseModel, ConfigDict
+
+<span class="kw">class</span> <span class="fn">WeatherStrict</span>(BaseModel):
+    model_config = ConfigDict(extra=<span class="st">"forbid"</span>)  <span class="cm"># =&gt; additionalProperties:false</span>
+    reasoning: str                              <span class="cm"># 放首位！保推理不掉点</span>
+    city: str
+    temp: int
+    unit: Literal[<span class="st">"c"</span>, <span class="st">"f"</span>]
+
+schema = WeatherStrict.model_json_schema()
+resp = client.chat.completions.create(
+    model=<span class="st">"gpt-4o"</span>,                             <span class="cm"># vLLM/SGLang 同样支持</span>
+    messages=[{<span class="st">"role"</span>: <span class="st">"user"</span>, <span class="st">"content"</span>: <span class="st">"北京今天 12°C"</span>}],
+    response_format={
+        <span class="st">"type"</span>: <span class="st">"json_schema"</span>,
+        <span class="st">"json_schema"</span>: {
+            <span class="st">"name"</span>: <span class="st">"weather_strict"</span>,
+            <span class="st">"strict"</span>: True,                     <span class="cm"># 触发服务端严格约束解码</span>
+            <span class="st">"schema"</span>: schema,
+        },
+    },
+)
+<span class="kw">assert</span> resp.choices[0].finish_reason == <span class="st">"stop"</span>
+obj = WeatherStrict.model_validate_json(resp.choices[0].message.content)</pre>
+    </div>
+  </div>
+
+  <div class="pt">
+    <h3>方案 5：两阶段分离（强模型自由推理 → 小模型严格约束抽取）<span class="chip pos">推理无损 + 100% 格式</span></h3>
+    <p><b>实现机制</b>：把“思考求正确”和“格式化输出”彻底解耦成两跳流水线——<b>Stage 1</b> 用主力强模型（或思考模型）<b>完全不加格式约束</b>自由推导，避免 <i>Let Me Speak Freely?</i> 效应导致准确率下滑；<b>Stage 2</b> 把 Stage 1 的纯文本结论喂给高吞吐便宜小模型（4B–8B / mini / flash），设 <code>temperature=0</code> 并开启方案 4 的 <code>Structured Outputs (strict: true)</code>，只做忠实抽取映射。</p>
+<pre><span class="cm"># Stage 1：主力强模型自由推理（不加任何 JSON/Schema 约束，保最高推理准确率）</span>
+r1 = strong_client.chat.completions.create(
+    model=<span class="st">"deepseek-r1"</span>,                        <span class="cm"># 或 Claude / GPT-5 / Qwen3-Thinking</span>
+    messages=[{<span class="st">"role"</span>: <span class="st">"user"</span>, <span class="st">"content"</span>: <span class="st">"对比近 3 天华北降温数据，给出北京明日建议着装与预测温度。"</span>}],
+)
+free_analysis = r1.choices[0].message.content
+
+<span class="cm"># Stage 2：低成本小模型 + 严格约束解码（只做忠实结构化抽取，禁止自由发挥）</span>
+r2 = fast_client.chat.completions.create(
+    model=<span class="st">"qwen3-4b"</span>,                           <span class="cm"># 延迟低、便宜，vLLM 开启 XGrammar</span>
+    temperature=0.0,
+    messages=[
+        {<span class="st">"role"</span>: <span class="st">"system"</span>, <span class="st">"content"</span>: <span class="st">"仅依据给定分析文本抽取目标 JSON，不得编造文本中未出现的信息。"</span>},
+        {<span class="st">"role"</span>: <span class="st">"user"</span>,   <span class="st">"content"</span>: free_analysis},
+    ],
+    response_format={
+        <span class="st">"type"</span>: <span class="st">"json_schema"</span>,
+        <span class="st">"json_schema"</span>: {<span class="st">"name"</span>: <span class="st">"forecast"</span>, <span class="st">"strict"</span>: True, <span class="st">"schema"</span>: ForecastSchema.model_json_schema()},
+    },
+)
+result = ForecastSchema.model_validate_json(r2.choices[0].message.content)</pre>
+  </div>
+
+  <div class="pt">
+    <h3>生产级五步工程落地模板（面试直接背这套顺序）<span class="chip pos">工程最佳实践</span></h3>
+    <ol class="tpl" style="max-width:none">
+      <li><b>Schema 瘦身与顺序设计</b>：把嵌套压在 2–3 层以内，字段名直观且带清晰 <code>description</code>；需要推理的任务一定把 <code>"reasoning"</code>（或 <code>"analysis"</code>）放在 <code>"answer"</code> <b>前面</b>；用 <code>enum</code> 锁死离散分类值，用 <code>["string", "null"]</code> 代替随意缺省字段。</li>
+      <li><b>优先开启严格约束解码</b>：调商业 API 用 <code>response_format: {type: "json_schema", strict: true}</code>，自部署 vLLM / SGLang 启用 XGrammar / llguidance 后端；带 <code>&lt;think&gt;</code> 的推理模型采用标签触发（Structural Tag）让思考区自由生成、结论区套严格 Schema。</li>
+      <li><b>严查截断而非只看 <code>try/except</code></b>：先判断 <code>finish_reason == "length"</code>，命中截断直接按超长处理（调高 <code>max_tokens</code> 或缩减输出粒度），避免 <code>json_repair</code> 把半截 JSON “修补闭合”成一条丢失关键字段的静默脏数据！</li>
+      <li><b>提取 → 轻量修复 → 强类型业务校验</b>：对未开严格模式或历史模型，按“去 <code>&lt;think&gt;</code> → 剥 <code>```json</code> 围栏 → <code>json_repair</code> → Pydantic / Zod 类型与跨字段语义校验（如金额非负、起止时间合法）”流水线处理。</li>
+      <li><b>带报错信息的定向自愈（最多 1–2 轮）</b>：校验不通过时，把原输出 + 具体 <code>ValidationError</code> 反馈给模型修复（如 Instructor / LangChain <code>with_structured_output</code> 的重试机制）；仍失败则记录 Bad Case 用于后续 SFT/Prompt 迭代并触发业务降级。</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ==================== 3. 原理与推理管线 ==================== -->
+<section id="pipeline" class="stack">
+  <div class="sec-head"><span class="eyebrow">工作机制</span><h2>Logits Mask 原理与解码管线的精确顺序</h2></div>
+  <p>在无约束自回归生成中，模型每步输出长度为词表大小 <code>|V|</code> 的原始对数几率向量 <code>z_t ∈ R^|V|</code>，经温度缩放与截断采样得到下一个 token。约束解码在采样前引入一个<b>动态二值掩码</b> <code>M_t ∈ {0, 1}^|V|</code>，其中 <code>M_t[v] = 1</code> 当且仅当将 token <code>v</code> 拼接到当前已生成前缀 <code>x_{&lt;t}</code> 后，仍存在至少一条能够抵达形式语言 <code>L</code> 接受态的合法续写路径。</p>
+
+  <div class="formula">
+    <div class="eq-main">z&#x0303;<sub>t</sub>[v] = z<sub>t</sub>[v] if M<sub>t</sub>[v] = 1 else −∞ &nbsp;&nbsp;⇒&nbsp;&nbsp; P<sub>cd</sub>(x<sub>t</sub> = v | x<sub>&lt;t</sub>) = exp(z&#x0303;<sub>t</sub>[v] / τ) / Σ<sub>u∈V<sub>t</sub></sub> exp(z<sub>t</sub>[u] / τ)</div>
+    <div class="eq-sub">其中合法候选子集 V<sub>t</sub> = { v ∈ V : ∃ w ∈ Σ*, bytes(x<sub>&lt;t</sub> ⊕ v) ⊕ w ∈ L }；当且仅当 M<sub>t</sub> 在 Top-K / Top-P 与 Softmax 之前作用，才能保证归一化后概率质量 100% 落在合法子集 V<sub>t</sub> 内。</div>
+  </div>
+
+  <p>工程实现中最容易写反的，是 <b>LogitsProcessor 链的执行顺序</b>。下面这张图同时标明了单步 GPU 解码流与 CPU 语法状态机异步协同（Overlap）的数据流向：</p>
+
+  <figure>
+    <div class="scroll">
+      <svg class="dg" viewBox="0 0 940 315" role="img" aria-label="约束解码推理管线与 CPU/GPU 异步重叠架构图">
+        <!-- Panels -->
+        <rect class="panel" x="12" y="14" width="916" height="140" rx="10"/>
+        <text x="26" y="34" class="h" style="fill:var(--seq)">GPU 解码主链路（第 t 步前向 → 掩码 → 采样）</text>
+
+        <rect class="panel" x="12" y="172" width="916" height="130" rx="10"/>
+        <text x="26" y="192" class="h" style="fill:var(--tok)">CPU 语法引擎侧（离线编译缓存 + 在线状态推进，与 GPU 前向异步 Overlap）</text>
+
+        <!-- GPU boxes -->
+        <rect class="b-seq" x="28" y="54" width="142" height="68" rx="7"/>
+        <foreignObject x="28" y="54" width="142" height="68"><div class="fo"><b>Transformer 前向</b><span class="fs">LM Head 输出<br><code>logits [B, |V|]</code></span></div></foreignObject>
+
+        <rect class="b-io" x="194" y="54" width="128" height="68" rx="7"/>
+        <foreignObject x="194" y="54" width="128" height="68"><div class="fo"><b>重复/频率惩罚</b><span class="fs">Repetition / Presence<br>（可选，不改合法集）</span></div></foreignObject>
+
+        <rect class="b-tok" x="346" y="48" width="166" height="80" rx="7"/>
+        <foreignObject x="346" y="48" width="166" height="80"><div class="fo"><b>① Grammar Bitmask</b><span class="fs">融合 CUDA Kernel<br>非法位 <code>logits = -inf</code><br><b>必须在截断采样前！</b></span></div></foreignObject>
+
+        <rect class="b-ref" x="536" y="54" width="148" height="68" rx="7"/>
+        <foreignObject x="536" y="54" width="148" height="68"><div class="fo"><b>② Temp / Top-K / P</b><span class="fs">只在合法子集 V<sub>t</sub> 内<br>截断并做 Softmax</span></div></foreignObject>
+
+        <rect class="b-pos" x="708" y="54" width="106" height="68" rx="7"/>
+        <foreignObject x="708" y="54" width="106" height="68"><div class="fo"><b>③ Sample</b><span class="fs">采出合法<br><code>token_id</code></span></div></foreignObject>
+
+        <rect class="b-io" x="836" y="54" width="76" height="68" rx="7"/>
+        <foreignObject x="836" y="54" width="76" height="68"><div class="fo"><b>输出</b><span class="fs">送入第 t+1 步</span></div></foreignObject>
+
+        <!-- GPU arrows -->
+        <line x1="170" y1="88" x2="192" y2="88" class="ln-seq arr-seq"/>
+        <line x1="322" y1="88" x2="344" y2="88" class="ln-seq arr-seq"/>
+        <line x1="512" y1="88" x2="534" y2="88" class="ln-seq arr-seq"/>
+        <line x1="684" y1="88" x2="706" y2="88" class="ln-seq arr-seq"/>
+        <line x1="814" y1="88" x2="834" y2="88" class="ln-seq arr-seq"/>
+
+        <!-- CPU boxes -->
+        <rect class="b-io" x="28" y="212" width="184" height="72" rx="7"/>
+        <foreignObject x="28" y="212" width="184" height="72"><div class="fo"><b>Schema / EBNF 编译</b><span class="fs">JSON Schema → CFG/DFA<br>请求级缓存（命中即 0ms）</span></div></foreignObject>
+
+        <rect class="b-tok" x="246" y="212" width="212" height="72" rx="7"/>
+        <foreignObject x="246" y="212" width="212" height="72"><div class="fo"><b>生成 Bitmask <code>[B, |V|/32]</code></b><span class="fs">预编译无关掩码 + 在线查栈补丁<br>单请求 ~19 KB（|V|=152k）</span></div></foreignObject>
+
+        <rect class="b-tok" x="498" y="212" width="210" height="72" rx="7"/>
+        <foreignObject x="498" y="212" width="210" height="72"><div class="fo"><b>状态机推进 <code>advance(tok)</code></b><span class="fs">用上一轮采出的 token 字节<br>更新 DFA 状态 / PDA 调用栈</span></div></foreignObject>
+
+        <rect class="b-ref" x="742" y="212" width="170" height="72" rx="7"/>
+        <foreignObject x="742" y="212" width="170" height="72"><div class="fo"><b>Jump-Forward 检测</b><span class="fs">若后续仅剩唯一路径<br>直接批拼并推进 KV</span></div></foreignObject>
+
+        <!-- CPU arrows & cross arrows -->
+        <line x1="212" y1="248" x2="244" y2="248" class="ln-tok arr-tok"/>
+        <!-- Bitmask H2D copy up to GPU mask box -->
+        <path d="M 380 212 L 380 156 L 429 156 L 429 130" class="ln-tok arr-tok"/>
+        <text x="388" y="167" class="m" style="fill:var(--tok)">H2D 异步拷入 Bitmask（掩藏在 GPU 前向期间）</text>
+
+        <!-- Sampled token down to advance -->
+        <path d="M 761 122 L 761 163 L 603 163 L 603 210" class="ln-warn arr"/>
+        <text x="615" y="156" class="m" style="fill:var(--warn)">回传 sampled token_id（用于第 t+1 步）</text>
+
+        <!-- Advance feeds next bitmask -->
+        <line x1="498" y1="248" x2="460" y2="248" class="ln-tok arr-tok"/>
+        <line x1="708" y1="248" x2="740" y2="248" class="ln-warn arr"/>
+      </svg>
+    </div>
+    <figcaption>约束解码在推理服务中的标准执行位置与 CPU-GPU 流水线协同。核心不变式：① Grammar Bitmask 必须严格早于 Top-K / Top-P；② 152k 词表压缩成 <code>int32</code> 位图仅 ~19 KB/请求，几乎不占 PCIe 带宽；③ CPU 推进上一轮状态与构建本轮位图可在 GPU 跑 Transformer 层时并行掩藏。</figcaption>
+  </figure>
+
+  <div class="grid3">
+    <div class="pt">
+      <h3>为什么不能只靠 Prompt？<span class="chip neg">概率约束</span></h3>
+      <p>Prompt 与 Few-shot 只是给条件分布施加软偏置，无法把非法路径的概率压到严格 0。即使单条请求合格率达 99.5%，在 20 步串联的 Agent 工作流里整链成功率也会跌到 <code>0.995^20 ≈ 90.5%</code>，且面对长上下文漂移、罕见嵌套字段或小参数模型时失效更快。</p>
+    </div>
+    <div class="pt">
+      <h3>为什么不能只靠 SFT？<span class="chip warn">静态约束</span></h3>
+      <p>SFT 能让模型学会“JSON 风格”与工具调用格式，却无法覆盖线上业务随时变更的新 Schema、动态枚举值（比如刚从数据库查出的 50 个商品 ID）或特定客户自定义 DSL。<b>最佳实践是 SFT + 约束解码互补</b>：SFT 让模型自身分布尽量贴合结构化语法，约束解码负责 100% 兜底。</p>
+    </div>
+    <div class="pt">
+      <h3>Logit Bias 算约束解码吗？<span class="chip seq">软 vs 硬</span></h3>
+      <p>API 里的 <code>logit_bias</code> 是静态、上下文无关的加减偏置（即使设 <code>-100</code> 也是全过程永久禁词）。而约束解码是<b>状态依赖的动态硬掩码</b>：同一个 token（例如 <code>}</code> 或 <code>true</code>）在某一步必须为 <code>-inf</code>，在下一步可能是唯一允许的合法 token。</p>
+    </div>
+  </div>
+</section>
+
+<!-- ==================== 3. 形式语言谱系 ==================== -->
+<section id="hierarchy" class="stack">
+  <div class="sec-head"><span class="eyebrow">表达力边界</span><h2>形式语言谱系：Trie、正则（FSM）与 CFG（PDA）</h2></div>
+  <p>面试里常被追问：“JSON Schema 到底是用正则状态机（FSM）还是上下文无关文法（CFG）实现的？”准确答案取决于<b>是否允许任意深度的递归嵌套</b>。约束解码的表达能力严格对应编译原理里的乔姆斯基谱系（Chomsky Hierarchy）：</p>
+
+  <div class="tbl">
+    <table>
+      <thead>
+        <tr>
+          <th>约束层级</th>
+          <th>对应自动机 / 解析器</th>
+          <th>能表达什么</th>
+          <th>不能表达什么</th>
+          <th>运行时状态与复杂度</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th>枚举 / 前缀树（Trie）</th>
+          <td>无环前缀树（Trie）</td>
+          <td>固定候选集、分类标签、实体名链接（如 GENRE）、工具名路由</td>
+          <td>变长开放字段、数值格式、重复模式</td>
+          <td>仅 1 个树节点指针；查询允许 token <code>O(1)</code>，几乎零编译成本</td>
+        </tr>
+        <tr>
+          <th>正则语言（Regular）</th>
+          <td>有限状态机（NFA → DFA）</td>
+          <td>固定结构/有界深度 JSON Schema、邮箱、日期、手机号、固定模板</td>
+          <td><b>任意深度嵌套</b>（如平衡括号 <code>a^n b^n</code>、递归树结构、任意嵌套 JSON/XML/SQL）</td>
+          <td>仅 1 个整数 <code>state_id</code>；可离线预编译 <code>state → bitmask</code>，但复杂正则/可选字段组合易发生 DFA <b>状态爆炸</b></td>
+        </tr>
+        <tr>
+          <th>上下文无关文法（CFG / EBNF）</th>
+          <td>下推自动机（PDA） / 增量 Earley / GLR</td>
+          <td>任意嵌套 JSON（含递归 <code>$ref</code>）、SQL、Python/TypeScript AST、OpenAI Custom Tool Lark 语法</td>
+          <td>上下文相关语义约束（如“变量先声明后使用”“数组总和等于 100”“唯一性 <code>uniqueItems</code>”）</td>
+          <td>需要维护<b>解析栈（Stack）</b>；不能简单按单整数查表，需要 XGrammar 双分法或 llguidance Earley+Trie 加速</td>
+        </tr>
+        <tr>
+          <th>上下文相关 / 语义约束（CSG / 程序化）</th>
+          <td>自定义验证器 / 类型检查器（Type-Constrained Decoding）</td>
+          <td>变量作用域检查、TypeScript 类型系统、数据库真实表列名校验、唯一键去重</td>
+          <td>—（图灵完备子集）</td>
+          <td>通常在 CFG 外挂轻量符号表或按需回调（如 Mündler 等人的 Type-Constrained Decoding），延迟开销较高，生产多用“CFG + 事后校验重试”折中</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="grid2">
+    <div class="pt">
+      <h3>为什么 JSON Schema 严格模式有一堆“奇怪限制”？</h3>
+      <p>用过 OpenAI <code>strict: true</code> 或 Anthropic Structured Outputs 的人会发现，它们只支持 JSON Schema 的严格子集，并强制要求以下三条，背后全是<b>自动机状态空间爆炸</b>的硬约束：</p>
+      <ul>
+        <li><b>必须设 <code>additionalProperties: false</code> 且全部字段进 <code>required</code></b>（可选字段靠 <code>type: ["string", "null"]</code> 模拟）：如果对象里 <code>n</code> 个字段都可选且允许乱序，DFA 需要追踪已出现字段的子集，状态数是 <code>2^n</code> 甚至 <code>n!</code> 级爆炸。</li>
+        <li><b>强制按 Schema 定义顺序输出 Key</b>：JSON 规范本身对象键无序，但约束引擎默认按 <code>properties</code> 声明顺序编译成线性序列，把 <code>n!</code> 压回 <code>O(n)</code>；同时给 Jump-Forward 创造了大片确定性骨架。</li>
+        <li><b>不支持或限制 <code>minLength / maxLength / minimum / uniqueItems / lookahead</code></b>：带负向前瞻的 PCRE 正则不是纯正则，<code>uniqueItems</code> 属于上下文相关约束，大整数区间展开成字符正则会让 DFA 节点数暴涨百倍。</li>
+      </ul>
+    </div>
+    <div class="pt">
+      <h3>从 JSON Schema 到 EBNF（CFG）的典型编译结果</h3>
+      <p>即使是一个看似简单的带递归或嵌套对象的 JSON Schema，编译到 XGrammar / llama.cpp 内部时，本质上是一组上下文无关产生式（EBNF）：</p>
+<pre><span class="cm"># JSON Schema: { city: string, temp: int, unit: "c"|"f" }</span>
+root   ::= <span class="st">"{"</span> ws <span class="st">"\"city\""</span> ws <span class="st">":"</span> ws string
+           <span class="st">","</span> ws <span class="st">"\"temp\""</span> ws <span class="st">":"</span> ws integer
+           <span class="st">","</span> ws <span class="st">"\"unit\""</span> ws <span class="st">":"</span> ws unit ws <span class="st">"}"</span>
+unit   ::= <span class="st">"\"c\""</span> | <span class="st">"\"f\""</span>
+integer::= <span class="st">"-"</span>? (<span class="st">"0"</span> | [1-9] [0-9]*)
+string ::= <span class="st">"\""</span> ([^"\\] | <span class="st">"\\"</span> ["\\/bfnrt])* <span class="st">"\""</span>
+ws     ::= [ \t\n]*</pre>
+      <p>注意到 <code>ws</code>、<code>string</code> 这类基础终端规则本身只是局部正则，而 <code>root</code> 之间如果有递归引用（如 <code>node ::= "{" ... children: "[" node* "]" "}"</code>），就需要 PDA 调用栈记住返回位置。</p>
+    </div>
+  </div>
+</section>
+
+<!-- ==================== 4. 分词边界错位 ==================== -->
+<section id="token-gap" class="stack">
+  <div class="sec-head"><span class="eyebrow">最核心的底层坑</span><h2>字符级语法 vs BPE Token 生成：分词边界错位</h2></div>
+  <p>如果 LLM 是逐字符（char-by-char）生成的，约束解码几乎只是一个教科书习题。真正的难点在于：<b>语法规则写在字符/字节空间（Σ = 256 字节），而 LLM 的动作空间是 15 万个变长子词（BPE / SentencePiece Token）</b>。两者之间的错位直接衍生出四个必考工程难题：</p>
+
+  <figure>
+    <div class="scroll">
+      <svg class="dg" viewBox="0 0 920 225" role="img" aria-label="BPE Token 跨语法边界与 Token Healing 示意图">
+        <!-- Case A: Cross-boundary BPE token -->
+        <rect class="panel" x="12" y="12" width="440" height="200" rx="10"/>
+        <text x="26" y="34" class="h" style="fill:var(--seq)">难题 1：单个 BPE Token 横跨多个语法状态</text>
+        <text x="26" y="54" class="s">目标 JSON 片段：{"city": "北京"}</text>
+
+        <!-- Char-level states -->
+        <rect class="b-io" x="28" y="72" width="52" height="34" rx="5"/><text x="54" y="89" class="c m">s0</text>
+        <rect class="b-io" x="108" y="72" width="52" height="34" rx="5"/><text x="134" y="89" class="c m">s1</text>
+        <rect class="b-io" x="188" y="72" width="52" height="34" rx="5"/><text x="214" y="89" class="c m">s2</text>
+        <rect class="b-io" x="268" y="72" width="52" height="34" rx="5"/><text x="294" y="89" class="c m">s3</text>
+        <rect class="b-pos" x="348" y="72" width="66" height="34" rx="5"/><text x="381" y="89" class="c m">s4(ok)</text>
+
+        <line x1="80" y1="89" x2="106" y2="89" class="ln arr"/><text x="93" y="80" class="c m">"</text>
+        <line x1="160" y1="89" x2="186" y2="89" class="ln arr"/><text x="173" y="80" class="c m">:</text>
+        <line x1="240" y1="89" x2="266" y2="89" class="ln arr"/><text x="253" y="80" class="c m">␠</text>
+        <line x1="320" y1="89" x2="346" y2="89" class="ln arr"/><text x="333" y="80" class="c m">"</text>
+
+        <!-- Token leap -->
+        <path d="M 54 106 Q 218 158 378 108" class="ln-tok arr-tok"/>
+        <rect class="b-tok" x="148" y="138" width="146" height="28" rx="5"/>
+        <text x="221" y="152" class="c m">BPE token: `": "`</text>
+        <text x="26" y="192" class="s">正确做法：对 token 字节串连续模拟 δ*(s0, `": "`) = s4，</text>
+        <text x="26" y="206" class="s">绝不能强迫模型逐字符吐 `"`, `:`, ` `, `"`（会严重偏离训练分布！）</text>
+
+        <!-- Case B: Token Healing -->
+        <rect class="panel" x="468" y="12" width="440" height="200" rx="10"/>
+        <text x="482" y="34" class="h" style="fill:var(--warn)">难题 2：Prompt 截断导致的分词断裂（Token Healing）</text>
+        <text x="482" y="54" class="s">Prompt 结尾为 `The URL is "http:`，期望续写 `//example.com"`</text>
+
+        <rect class="b-neg" x="484" y="72" width="408" height="54" rx="6"/>
+        <foreignObject x="484" y="72" width="408" height="54"><div class="fo" style="align-items:flex-start;text-align:left;padding:6px 10px">
+          <span><b>无 Healing（OOD 陷阱）：</b>Prompt 已被切成 <code>["http", ":"]</code></span>
+          <span class="fs">BPE 词表里高频的是 <code>"://"</code>，模型极少见过 <code>":"</code> 后单独接 <code>"//"</code>，概率暴跌！</span>
+        </div></foreignObject>
+
+        <rect class="b-pos" x="484" y="138" width="408" height="60" rx="6"/>
+        <foreignObject x="484" y="138" width="408" height="60"><div class="fo" style="align-items:flex-start;text-align:left;padding:6px 10px">
+          <span><b>Token Healing（回退 1 token + 前缀约束）：</b></span>
+          <span class="fs">回退末尾 <code>":"</code>，要求新采样的 token 以 <code>":"</code> 开头 → 模型自然选出训练时常见的 <code>"://"</code>，无缝弥合分词边界。</span>
+        </div></foreignObject>
+      </svg>
+    </div>
+    <figcaption>左：BPE 词表里充斥着 <code>": "</code>、<code>"},\n"</code>、<code>"null,"</code> 等跨语法边界的合并 token，自动机必须计算多字节复合转移 <code>δ*(s, bytes(tok))</code>。右：Prompt 末尾强行切开一个高频合并 token 时，Token Healing 通过回退边界 token 并施加前缀约束恢复模型原有分布。</figcaption>
+  </figure>
+
+  <div class="grid2">
+    <div class="pt">
+      <h3>UTF-8 多字节字符与 Byte-Level BPE<span class="chip tok">字节级自动机</span></h3>
+      <p>GPT-4 / Llama-3 / Qwen 都是 <b>Byte-Level BPE</b>，一个生僻汉字或 Emoji（占 3–4 个 UTF-8 字节）在词表里可能被拆成残缺的 1 字节或 2 字节 token（例如 <code>\xe4\xb8</code> 与 <code>\xad</code>）。如果语法状态机建在 Unicode 字符（codepoint）层面，遇到半个汉字的 token 根本没法解码、直接报错或错判非法！因此工业级引擎（XGrammar、llguidance、Outlines 新版）全部把正则与 CFG 底层下沉到 <b>UTF-8 字节级自动机</b>（256 元字母表），允许跨 token 拼完一个多字节中文字符。</p>
+    </div>
+    <div class="pt">
+      <h3>死状态剪枝（Dead-State Pruning）与前缀合法性<span class="chip neg">防死胡同</span></h3>
+      <p>只判断“能否走出一步转移”还不够，必须确保转移后的目标状态 <code>s'</code> <b>能够到达某个接受态（alive / co-accessible）</b>。另外还有“词表覆盖空洞”问题：理论上存在一条字符路径能到接受态，但在某些极端自定义正则或残缺词表下，可能所有合法的下一步字符都没被任何 token 合法覆写——编译阶段必须对 DFA 做反向可达性裁剪，并在多步边界校验时保证不把模型放进无路可走的死胡同。</p>
+    </div>
+  </div>
+</section>
+
+<!-- ==================== 5. LAB 1: 逐步掩码与顺序陷阱实验 ==================== -->
+<section id="lab1" class="stack">
+  <div class="sec-head"><span class="eyebrow">交互实验 1</span><h2>逐步掩码、Top-K 顺序陷阱与 Jump-Forward 模拟器</h2></div>
+  <p>用真实场景走一遍 Schema <code>{"city": string, "temp": int, "unit": "c"|"f"}</code> 的生成过程。尝试切换<b>采样顺序</b>（观察先 Top-K 后 Mask 如何在第 1 步或第 2 步直接撞出 <code>NaN</code> 崩溃）以及开启 <b>Jump-Forward</b>（观察确定性语法骨架被一次性跳过、省下多少次 GPU Decode 前向）。</p>
+
+  <div class="lab">
+    <div class="row" style="justify-content:space-between;align-items:center">
+      <div>
+        <div class="eyebrow" style="margin-bottom:4px">当前管线顺序</div>
+        <div class="seg" id="l1Order"></div>
+      </div>
+      <div class="row" style="gap:14px;align-items:center">
+        <label class="fld">Top-K = <span id="l1Kv">2</span>
+          <input id="l1K" type="range" min="1" max="5" step="1" value="2">
+        </label>
+        <label class="chk"><input id="l1Jump" type="checkbox">开启 Jump-Forward（压缩骨架跳步）</label>
+      </div>
+    </div>
+
+    <div>
+      <div class="eyebrow" style="margin-bottom:6px">已生成 Token 序列（蓝色 = GPU 采样，青色 = Jump-Forward 免前向跳步）</div>
+      <div class="tok-stream" id="l1Stream"></div>
+    </div>
+
+    <div class="kpi-row">
+      <div class="kpi"><span class="kl">当前步骤</span><span class="kv" id="l1Step">1 / 8</span><span class="ks" id="l1State">状态：ROOT_START</span></div>
+      <div class="kpi"><span class="kl">累计 GPU 前向</span><span class="kv" id="l1Fwd">1 次</span><span class="ks" id="l1Saved">Jump 省 0 步</span></div>
+      <div class="kpi"><span class="kl">本步合法候选</span><span class="kv" id="l1Valid">2 / 6</span><span class="ks">演示词表切片</span></div>
+      <div class="kpi"><span class="kl">本步采样结果</span><span class="kv" id="l1Pick">{"</span><span class="ks" id="l1Prob">重归一化概率</span></div>
+    </div>
+
+    <div>
+      <div class="eyebrow" style="margin-bottom:6px">本步 Top-6 候选 Token 原始 Logits 与掩码后分布</div>
+      <div class="cand-list" id="l1Cands"></div>
+    </div>
+
+    <div class="verdict" id="l1Verdict"></div>
+
+    <div class="tools">
+      <button type="button" id="l1Prev">← 上一步</button>
+      <button type="button" id="l1Next">下一步 →</button>
+      <button type="button" id="l1Reset">重置到第 1 步</button>
+    </div>
+  </div>
+</section>
+
+<!-- ==================== 6. 四大工程引擎与加速原理 ==================== -->
+<section id="engines" class="stack">
+  <div class="sec-head"><span class="eyebrow">从 50ms 到 40μs</span><h2>四大主流引擎与零开销加速核心技术</h2></div>
+  <p>现代主力模型（Llama-3 128k、Qwen2.5/3 152k、Gemma-2 256k）词表巨大，而一个 8B 模型在 H100 上跑单步 Decode 往往只需 <b>3–10 ms</b>。如果每一步都在 CPU 上拿 15 万个 token 逐个跑一遍正则/解析器，单步耗时直接飙到 <b>30–100 ms</b>，推理吞吐瞬间腰斩甚至暴跌 5 倍。为了把掩码开销压缩到几乎“零感知”，开源社区演化出四代核心架构：</p>
+
+  <figure>
+    <div class="scroll">
+      <svg class="dg" viewBox="0 0 920 278" role="img" aria-label="XGrammar 上下文无关与上下文相关词表拆分架构图">
+        <rect class="panel" x="12" y="12" width="896" height="254" rx="10"/>
+        <text x="26" y="34" class="h" style="fill:var(--tok)">XGrammar 核心突破：按规则位置把 152,064 词表拆成「99%+ 离线预编译」与「&lt;1% 在线查栈」</text>
+
+        <!-- Full vocab -->
+        <rect class="b-seq" x="28" y="64" width="164" height="174" rx="8"/>
+        <foreignObject x="28" y="64" width="164" height="174"><div class="fo"><b>全量词表 V</b><span class="fs">例：Qwen3<br><code>|V| = 151,936</code><br><br>每步遍历全词表<br>约 30–80 ms ❌</span></div></foreignObject>
+
+        <!-- Split arrows -->
+        <path d="M 192 120 L 246 98" class="ln-pos arr"/>
+        <path d="M 192 182 L 246 202" class="ln-warn arr"/>
+
+        <!-- Context-independent -->
+        <rect class="b-pos" x="248" y="54" width="320" height="88" rx="8"/>
+        <foreignObject x="248" y="54" width="320" height="88"><div class="fo" style="align-items:flex-start;text-align:left;padding:8px 12px">
+          <span><b>① 上下文无关 Token（&gt; 99% 词表）</b></span>
+          <span class="fs">仅凭当前规则位置即可断定 100% 合法或 100% 非法（例如身处 <code>string</code> 内部且不含闭合引号的普通词，或纯非法数字）。<br><b>编译期离线算一次</b>，压缩存进自适应掩码缓存（Adaptive Token Mask Cache），运行时 <b>O(1) 拷贝位图</b>！</span>
+        </div></foreignObject>
+
+        <!-- Context-dependent -->
+        <rect class="b-ref" x="248" y="158" width="320" height="88" rx="8"/>
+        <foreignObject x="248" y="158" width="320" height="88"><div class="fo" style="align-items:flex-start;text-align:left;padding:8px 12px">
+          <span><b>② 上下文相关 Token（&lt; 1% 词表，常仅数百个）</b></span>
+          <span class="fs">跨越当前子规则结尾（如 <code>",</code>、<code>"}</code>、<code>"]</code>），合不合法取决于 <b>PDA 调用栈</b> 上层规则期待什么。<br><b>运行时仅检查这极小集合</b>，结合持久栈（Persistent Stack）与前缀树剪枝，耗时 &lt; 40 μs！</span>
+        </div></foreignObject>
+
+        <!-- Merge -->
+        <path d="M 568 98 L 624 140" class="ln-pos arr"/>
+        <path d="M 568 202 L 624 162" class="ln-warn arr"/>
+
+        <rect class="b-tok" x="626" y="78" width="264" height="146" rx="8"/>
+        <foreignObject x="626" y="78" width="264" height="146"><div class="fo">
+          <b>最终 <code>int32</code> Bitmask</b>
+          <span class="fs">长度 <code>ceil(151936/32) = 4,748</code> 个 int32<br>单请求仅占 <b>19 KB</b><br><br>CPU 线程在 GPU 跑前向时异步构建<br>→ <b>有效阻塞延迟 ≈ 0 μs</b><br>GPU 融合 Kernel 1 次访存置 <code>-inf</code></span>
+        </div></foreignObject>
+      </svg>
+    </div>
+    <figcaption>XGrammar 解决 CFG/PDA 无法像 DFA 那样简单离线全表缓存的核心洞见：对绝大多数 token 而言，其合法性只依赖当前局部子规则（Context-Independent），完全可以离线预编译进紧凑位图；运行时只需动态检查不足 1% 的跨规则边界 token（Context-Dependent）。</figcaption>
+  </figure>
+
+  <div class="grid2">
+    <div class="pt">
+      <h3>Outlines：FSM 预编译索引<span class="chip seq">DFA 查表</span></h3>
+      <p>Outlines（Willard &amp; Louf, 2023）奠定了现代加速约束解码的第一块基石：把 JSON Schema 转为正则表达式再编译成最小 DFA，离线把整个词表在每个 DFA 状态上跑一遍，建立哈希映射 <code>state_id → allowed_tokens</code>。运行时查表是 O(1) 的。<b>短板也很明显</b>：首次遇到新 Schema 时全词表 × 全状态建索引非常慢（复杂 Schema 冷启动 TTFT 可达数秒至十余秒），且基于 DFA 天然难以表达任意递归 CFG。</p>
+    </div>
+    <div class="pt">
+      <h3>SGLang：Compressed FSM + Jump-Forward<span class="chip tok">骨架跳步</span></h3>
+      <p>SGLang 观察到 JSON 输出里往往有 <b>30%–60% 的 token 熵为 0</b>（例如 <code>{"name": "</code>、<code>", "age": </code> 这些固定键名与标点，除了唯一合法字符别无选择）。SGLang 把 DFA 中连续单出度的边压成一条边；解码进入这种确定性片段时，<b>直接把固定文本拼进输出、批量 Prefill 塞回 KV Cache</b>，省掉几十次逐 token 的 GPU Decode 前向！注意：需要正确处理 Retokenization 边界，且常需与 RadixAttention 前缀缓存配合。</p>
+    </div>
+    <div class="pt">
+      <h3>XGrammar：双分词表 + 持久栈 + Overlap<span class="chip pos">vLLM/SGLang 主力</span></h3>
+      <p>MLC 团队提出的 XGrammar（2024）主打极速 CFG：除了上面的词表双分法与自适应掩码存储（按稀疏/稠密自动选 bitset 或 token id 列表节省内存），它还引入两项关键系统工程：① <b>Persistent Execution Stack（持久化树状栈）</b>，用带父指针的树表示分支调用栈，支持 <code>O(1)</code> 分叉与回滚，天然兼容模糊语法、Beam Search 与 Speculative Decoding；② <b>CPU-GPU 异步重叠</b>，彻底掩藏 ~40μs 的掩码生成开销。</p>
+    </div>
+    <div class="pt">
+      <h3>llguidance：增量 Earley + 词表 Trie 剪枝<span class="chip warn">低冷启动 CFG</span></h3>
+      <p>微软 Guidance 团队用 Rust 重写的 <code>llguidance</code> 走了另一条优雅路线：用 <b>Earley 解析器</b>处理任意 CFG，用<b>惰性（Lazy）字节级 DFA</b> 做 Lexer；最巧妙的是它把 150k 词表组织成一棵字节前缀 Trie，每步只需让当前活跃的 Lexer DFA 与词表 Trie 同步遍历——只要 Trie 的某个前缀节点走不通，<b>整棵子树几千个 token 瞬间被剪枝</b>！因此它几乎不需要耗时的预编译阶段（冷启动仅数毫秒），单步掩码同样只需 ~50μs，且原生支持动态组合语法与跳步（Fast-Forward）。</p>
+    </div>
+  </div>
+
+  <div class="tbl">
+    <table>
+      <thead>
+        <tr>
+          <th>引擎 / 方案</th>
+          <th>核心算法</th>
+          <th>支持语法</th>
+          <th>冷启动编译 TTFT</th>
+          <th>单步 Mask 耗时</th>
+          <th>Jump-Forward</th>
+          <th>主流集成与定位</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th>朴素逐词校验</th>
+          <td>每步遍历全词表跑正则/解析器</td>
+          <td>Regex / CFG</td>
+          <td>~0 ms</td>
+          <td class="negv">30–100+ ms</td>
+          <td>无</td>
+          <td>仅教学原型，线上完全不可用</td>
+        </tr>
+        <tr>
+          <th>llama.cpp GBNF</th>
+          <td>自定义堆栈解析器 + 逐词过滤</td>
+          <td>完整 CFG（GBNF）</td>
+          <td class="posv">&lt; 1 ms</td>
+          <td class="warnv">数 ms ~ 十余 ms</td>
+          <td>无</td>
+          <td>本地端侧推理生态广泛，高并发吞吐受限</td>
+        </tr>
+        <tr>
+          <th>Outlines</th>
+          <td>Regex → DFA + 离线状态索引表</td>
+          <td>Regex / 固定深度 JSON</td>
+          <td class="negv">数百 ms ~ 数十 s</td>
+          <td class="posv">~0.1–0.5 ms</td>
+          <td>弱（新版本有限）</td>
+          <td>开创 FSM 预索引范式，需强依赖 Schema 缓存</td>
+        </tr>
+        <tr>
+          <th>SGLang FSM</th>
+          <td>Compressed FSM + RadixAttention</td>
+          <td>Regex / JSON（现也接 XGrammar/llguidance）</td>
+          <td class="warnv">数十 ms ~ 数百 ms</td>
+          <td class="posv">~0.05–0.2 ms</td>
+          <td class="posv">强（首创批量跳步）</td>
+          <td>SGLang 原生加速，固定骨架占比高时吞吐反而高于无约束</td>
+        </tr>
+        <tr>
+          <th>XGrammar</th>
+          <td>PDA + 词表上下文双分法 + 持久栈 + Overlap</td>
+          <td>完整 CFG / JSON / Structural Tag</td>
+          <td class="posv">数 ms ~ 数十 ms</td>
+          <td class="posv">~40 μs（Overlap 后 ≈0）</td>
+          <td>支持（与引擎协同）</td>
+          <td><b>vLLM V1 / SGLang / TensorRT-LLM 默认主力后端</b></td>
+        </tr>
+        <tr>
+          <th>llguidance</th>
+          <td>增量 Earley + Lazy Lexer DFA + 词表 Trie</td>
+          <td>完整 CFG / Lark / JSON / Regex</td>
+          <td class="posv">~1–5 ms（极低）</td>
+          <td class="posv">~50 μs</td>
+          <td class="posv">强（Fast-Forward）</td>
+          <td><b>vLLM / Guidance / SGLang 另一主力后端</b>，特别擅长动态高频变更 Schema</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="note">数据量级说明：编译与单步 Mask 耗时随 Schema 复杂度、词表大小（32k vs 152k）及 CPU 单核频率变化，上表为常见中等复杂度 JSON Schema 在 128k–152k 词表下的典型工程量级；生产环境对高频 Schema 都会做编译结果 LRU 缓存，命中缓存时冷启动接近 0 ms。</p>
+</section>
+
+<!-- ==================== 7. LAB 2: 引擎延迟与吞吐预算计算器 ==================== -->
+<section id="lab2" class="stack">
+  <div class="sec-head"><span class="eyebrow">交互实验 2</span><h2>词表开销、CPU-GPU Overlap 与 Jump-Forward 端到端延迟计算器</h2></div>
+  <p>调动词表大小、Batch Size、单步 GPU Decode 耗时（TPOT）与 Schema 固定骨架占比，直观看见为什么朴素逐词校验会打崩服务、为什么 <b>XGrammar / llguidance + Overlap</b> 能做到几乎零额外延迟，以及 <b>Jump-Forward</b> 如何在高骨架占比 JSON 上实现“比无约束还快”的逆转。</p>
+
+  <div class="lab">
+    <div class="row">
+      <label class="fld">词表大小 |V|
+        <select id="eVocab">
+          <option value="32000">32,000（Llama-2）</option>
+          <option value="128256">128,256（Llama-3）</option>
+          <option value="151936" selected>151,936（Qwen2.5 / Qwen3）</option>
+          <option value="256000">256,000（Gemma-2/3）</option>
+        </select>
+      </label>
+      <label class="fld">并发 Batch Size = <span id="eBatchV">16</span>
+        <input id="eBatch" type="range" min="1" max="128" step="1" value="16">
+      </label>
+      <label class="fld">GPU 单步 TPOT = <span id="eTpotV">12</span> ms
+        <input id="eTpot" type="range" min="3" max="40" step="1" value="12">
+      </label>
+      <label class="fld">生成长度 = <span id="eLenV">120</span> tok
+        <input id="eLen" type="range" min="40" max="300" step="10" value="120">
+      </label>
+      <label class="fld">确定性骨架占比 = <span id="eSkelV">35</span>%
+        <input id="eSkel" type="range" min="0" max="65" step="5" value="35">
+      </label>
+      <label class="chk"><input id="eCold" type="checkbox">计入冷启动编译 TTFT（未命中缓存）</label>
+    </div>
+
+    <div class="kpi-row">
+      <div class="kpi"><span class="kl">单步 Bitmask 体积</span><span class="kv" id="ekMem">—</span><span class="ks">全 Batch int32 位图</span></div>
+      <div class="kpi"><span class="kl">无约束基准总耗时</span><span class="kv" id="ekBase">—</span><span class="ks">纯 GPU Decode</span></div>
+      <div class="kpi"><span class="kl">XGrammar + Overlap</span><span class="kv" id="ekXg">—</span><span class="ks" id="ekXgSub">相对基准</span></div>
+      <div class="kpi"><span class="kl">Jump-Forward 加速版</span><span class="kv" id="ekJmp">—</span><span class="ks" id="ekJmpSub">跳过骨架步数</span></div>
+    </div>
+
+    <div class="scroll">
+      <svg id="ePlot" class="dg" viewBox="0 0 920 245" role="img" aria-label="不同约束解码引擎端到端生成耗时对比条形图"></svg>
+    </div>
+
+    <div class="tbl">
+      <table>
+        <thead>
+          <tr>
+            <th>引擎方案</th>
+            <th class="num">冷启动编译</th>
+            <th class="num">Batch CPU 掩码/步</th>
+            <th class="num">有效每步耗时</th>
+            <th class="num">总耗时</th>
+            <th class="num">相对无约束</th>
+          </tr>
+        </thead>
+        <tbody id="eTbl"></tbody>
+      </table>
+    </div>
+    <div class="verdict" id="eVerdict"></div>
+  </div>
+</section>
+
+<!-- ==================== 8. 隐藏代价与系统协同坑 ==================== -->
+<section id="pitfalls" class="stack">
+  <div class="sec-head"><span class="eyebrow">面试深水区</span><h2>五大隐藏代价：推理退化、概率失真与系统协同</h2></div>
+  <p>能把 Logits Mask 和 XGrammar 讲清楚，已经超过了 70% 的候选人；真正能拿高分的，是主动讲出约束解码的<b>副作用、理论边界和线上工程坑</b>。</p>
+
+  <div class="grid2">
+    <div class="pt">
+      <h3>1. 推理能力退化（<i>Let Me Speak Freely?</i>）<span class="chip neg">效果掉点</span></h3>
+      <p>Tam 等人（2024）系统评测发现：在 GSM8K、Last Letter、多步推理和分类任务上，直接把输出锁死在严格 JSON Schema 里，模型准确率会<b>显著低于自由文本输出</b>（部分任务跌超 10–20 个百分点），而且约束越严、字段越碎，掉点越重。</p>
+      <ul>
+        <li><b>根因</b>：自回归模型的“思考算力”绑定在输出的 token 数量上；强迫它直接填 <code>{"answer": 42}</code> 等于没收了草稿纸，且高频 JSON 语法符号会打断模型在预训练里习得的推理链路分布。</li>
+        <li><b>生产三大解法</b>：① <b>Schema 字段排序</b>——把 <code>"reasoning"</code> 字段声明在 <code>"answer"</code> <b>前面</b>（切忌放后面，自回归因果注意力看不到后面的思考！）；② <b>推理与约束分离</b>——对 DeepSeek-R1 / Qwen3 这类思考模型，<code>&lt;think&gt;...&lt;/think&gt;</code> 内完全无约束，检测到闭合标签后切入结构化约束；③ <b>两阶段流水线</b>——大模型自由推理，轻量小模型开约束解码做格式抽取。</li>
+      </ul>
+    </div>
+
+    <div class="pt">
+      <h3>2. 局部掩码 ≠ 全局条件分布（Myopic Bias）<span class="chip warn">数学失真</span></h3>
+      <p>约束解码每步只按当前一步的合法集 <code>V_t</code> 重归一化，这是<b>局部短视采样（Locally Normalized / Myopic）</b>，它并不等于目标语言的真实全局条件分布 <code>P(y | y ∈ L)</code>：</p>
+      <div class="formula" style="padding:10px 12px;font-size:13px">
+        <div>P<sub>true</sub>(x<sub>t</sub> | x<sub>&lt;t</sub>, y∈L) ∝ P(x<sub>t</sub> | x<sub>&lt;t</sub>) · <b>P(未来续写∈L | x<sub>≤t</sub>)</b></div>
+      </div>
+      <ul>
+        <li><b>直觉例子</b>：假设当前有两种合法前缀 <code>A</code>（局部概率 0.6，但后续为了满足约束只能走一条极荒谬、概率 0.001 的续写）和 <code>B</code>（局部概率 0.4，后续自然通顺概率 0.8）。真实后验里 <code>B</code> 远胜 <code>A</code>（0.32 vs 0.0006），但局部约束解码因为看不见未来配分函数，大概率选进 <code>A</code>！</li>
+        <li><b>前沿解法</b>：用<b>序贯蒙特卡洛（SMC / Sequential Monte Carlo）</b>并行维护多条粒子轨迹，每步按被掩码掉的合法总质量 <code>Z_t = Σ<sub>v∈V_t</sub> P(v | x<sub>&lt;t</sub>)</code> 做重要性重加权与重采样，渐近收敛到真实全局条件分布 <code>P(y | y ∈ L)</code>（如 Loula et al., ICLR 2025）。</li>
+      </ul>
+    </div>
+
+    <div class="pt">
+      <h3>3. 与投机解码（Speculative Decoding）的协同<span class="chip seq">状态回滚</span></h3>
+      <p>投机解码由小草稿模型（Draft Model）或 MTP 头一口气猜出 <code>K</code> 个候选 token，再让目标大模型一次性并行验证。一旦叠加约束解码，就会碰上两个同步问题：</p>
+      <ul>
+        <li><b>草稿阶段必须同步加 Mask</b>：否则草稿模型吐出非法语法 token，大模型验证时因为该位置 logit 为 <code>-inf</code>，接受率直接跌到 0，投机加速彻底失效。</li>
+        <li><b>验证拒绝必须支持 O(1) 状态回滚</b>：草稿往前推进了 <code>K</code> 步语法栈，若大模型在第 <code>j</code> 步拒绝并重采样了另一个合法 token <code>t'</code>，语法状态必须瞬间回滚到第 <code>j-1</code> 步再走 <code>advance(t')</code>。这正是 XGrammar 设计 <b>Persistent Stack（持久化树状栈）</b>的核心动机之一。</li>
+      </ul>
+    </div>
+
+    <div class="pt">
+      <h3>4. <code>auto</code> 模式与推理模型的动态触发（Structural Tag）<span class="chip tok">标签触发</span></h3>
+      <p>真实 Agent 请求里，模型既可能先输出 <code>&lt;think&gt;...&lt;/think&gt;</code>、又可能直接用自然语言回复，或者在中间某处发起 <code>&lt;tool_call&gt;{...}&lt;/tool_call&gt;</code>——你不可能从第 0 个 token 就强制套死 JSON Schema。</p>
+      <ul>
+        <li><b>解法：Structural Tag（结构化标签触发器）</b>。把整个生成视为“自由区 + 触发器 + 约束区”的复合语法：平时放开全词表自由生成（零掩码开销）；一旦采样序列命中触发前缀（例如 <code>&lt;tool_call&gt;\n{"name": "get_weather", "arguments": </code>），引擎立即激活该工具对应的严格 JSON Grammar，直到闭合标签 <code>&lt;/tool_call&gt;</code> 匹配完成后再切回自由生成。</li>
+        <li>这也解释了为什么早期 vLLM 里 <code>tool_choice="auto"</code> 不能保证严格 schema，而引入 Structural Tag 后就能实现“按需触发严格约束”。</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="pt">
+    <h3>5. 语法合法 ≠ 语义正确 &amp; 常见线上防炸清单<span class="chip neg">生产必记</span></h3>
+    <div class="terms">
+      <div class="term">
+        <span class="k">坑 A · 合法垃圾（Valid Garbage）</span>
+        <p>约束解码只管形式语法，不管事实真伪。模型照样可以输出完全合乎 Schema 的 <code>{"age": 99999, "city": "不存在的城市"}</code>。业务层仍需语义校验与权限校验。</p>
+      </div>
+      <div class="term">
+        <span class="k">坑 B · 无限循环与截断残缺（Max Tokens Truncation）</span>
+        <p>若 Schema 允许开放长字符串或任意长数组，模型陷入复读机循环直到撞上 <code>max_tokens</code>，强行截断后的 JSON 依然是不完整、无法解析的！必须监控 <code>finish_reason == "length"</code>，并给自由字段加合理长度预算或停止词。</p>
+      </div>
+      <div class="term">
+        <span class="k">坑 C · 高延迟冷启动雪崩</span>
+        <p>每次请求如果把动态数据（比如用户 ID 或时间戳）写进 Schema 结构而不是放进 Prompt，就会导致 Schema Cache Key 次次未命中，引发高频重复编译打满 CPU 核。动态上下文应放 Prompt，Schema 模板保持可缓存。</p>
+      </div>
+      <div class="term">
+        <span class="k">坑 D · Stop Token 与 EOS 冲突</span>
+        <p>如果语法要求以 <code>}</code> 闭合，但调用方又把 <code>}</code> 设成了提前 <code>stop</code> 序列，或在允许结束态未把模型专属的 <code>&lt;|im_end|&gt; / &lt;|eot_id|&gt;</code> 映射为文法 <code>EOF</code>，就会导致永远停不下来或少最后一个括号。</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ==================== 9. 手撕代码 ==================== -->
+<section id="code" class="stack">
+  <div class="sec-head"><span class="eyebrow">面试白板</span><h2>手撕代码：跨边界 Token 预索引 + Bitmask LogitsProcessor</h2></div>
+  <p>面试里常要求手写一个“最小可用的约束解码 LogitsProcessor”，重点考察三件事：① 怎么把<b>字符级自动机</b>映射成<b>Token 级允许掩码</b>（处理多字符 BPE token）；② <b>Bitmask 应用与 Top-K / Softmax 顺序</b>；③ <b>全 −∞ 死状态防护</b>与 <code>advance()</code> 状态更新。</p>
+
+  <div class="grid2">
+    <div class="pt">
+      <h3>1. 离线构建：字符级 DFA → Token 级位掩码索引</h3>
+<pre><span class="kw">import</span> math, torch
+
+<span class="kw">def</span> <span class="fn">build_dfa_token_index</span>(dfa, vocab_bytes: list[bytes], eos_id: int):
+    <span class="cm">"""
+    dfa.states: 所有可达接受态的存活状态集合
+    dfa.step(state, byte) -> next_state | None
+    dfa.is_accept(state)  -> bool
+    返回:
+      bitmasks[s]: shape=[ceil(|V|/32)], dtype=int32 的位掩码
+      next_state[(s, tok_id)]: 选中 tok_id 后跳转到的新 DFA 状态
+    """</span>
+    V = len(vocab_bytes)
+    n_words = math.ceil(V / 32)
+    bitmasks = {}
+    next_state = {}
+
+    <span class="kw">for</span> s <span class="kw">in</span> dfa.states:
+        mask = torch.zeros(n_words, dtype=torch.int32)
+        <span class="cm"># 1) 遍历词表：用字节级转移 δ*(s, bytes(tok)) 处理跨边界 BPE token</span>
+        <span class="kw">for</span> tok_id, bseq <span class="kw">in</span> enumerate(vocab_bytes):
+            <span class="kw">if</span> tok_id == eos_id:
+                <span class="kw">continue</span>
+            cur = s
+            ok = True
+            <span class="kw">for</span> b <span class="kw">in</span> bseq:                <span class="cm"># 按 UTF-8 字节逐字节推进</span>
+                cur = dfa.step(cur, b)
+                <span class="kw">if</span> cur <span class="kw">is None</span>:           <span class="cm"># 进入死状态则该 token 非法</span>
+                    ok = False
+                    <span class="kw">break</span>
+            <span class="kw">if</span> ok:
+                mask[tok_id >> 5] |= (1 &lt;&lt; (tok_id &amp; 31))
+                next_state[(s, tok_id)] = cur
+
+        <span class="cm"># 2) 只有当前状态是接受态，才允许采样 EOS 结束生成</span>
+        <span class="kw">if</span> dfa.is_accept(s):
+            mask[eos_id >> 5] |= (1 &lt;&lt; (eos_id &amp; 31))
+            next_state[(s, eos_id)] = s
+
+        bitmasks[s] = mask
+    <span class="kw">return</span> bitmasks, next_state</pre>
+    </div>
+
+    <div class="pt">
+      <h3>2. 在线解码：Bitmask 掩码 + 正确采样顺序</h3>
+<pre><span class="kw">class</span> <span class="fn">ConstrainedLogitsProcessor</span>:
+    <span class="kw">def</span> <span class="fn">__init__</span>(self, bitmasks, next_state, start_state, vocab_size):
+        self.bitmasks = bitmasks          <span class="cm"># 可放 pinned memory 异步 H2D</span>
+        self.next_state = next_state
+        self.state = start_state
+        self.V = vocab_size
+
+    <span class="kw">def</span> <span class="fn">apply_bitmask</span>(self, logits: torch.Tensor) -&gt; torch.Tensor:
+        <span class="cm"># 将 int32 位掩码展开为 bool 掩码（生产中用融合 CUDA kernel 原地写）</span>
+        bm = self.bitmasks[self.state].to(logits.device, non_blocking=True)
+        shifts = torch.arange(32, device=logits.device, dtype=torch.int32)
+        allowed = ((bm.unsqueeze(-1) &gt;&gt; shifts) &amp; 1).bool().view(-1)[:self.V]
+
+        <span class="kw">if not</span> allowed.any():
+            <span class="kw">raise</span> RuntimeError(<span class="st">f"Dead grammar state: {self.state}"</span>)
+        <span class="kw">return</span> logits.masked_fill(~allowed, float(<span class="st">"-inf"</span>))
+
+    <span class="kw">def</span> <span class="fn">advance</span>(self, sampled_token_id: int):
+        self.state = self.next_state[(self.state, sampled_token_id)]
+
+<span class="cm"># ── 单步解码循环中的正确顺序 ──</span>
+<span class="kw">def</span> <span class="fn">decode_step</span>(logits, processor, temperature=0.7, top_k=40):
+    <span class="cm"># ① 必须先做语法掩码！</span>
+    logits = processor.apply_bitmask(logits)
+    <span class="cm"># ② 再做温度缩放与 Top-K / Top-P 截断</span>
+    logits = logits / max(temperature, 1e-6)
+    <span class="kw">if</span> top_k &gt; 0:
+        k = min(top_k, int(torch.isfinite(logits).sum().item()))
+        vals, _ = torch.topk(logits, k)
+        logits = logits.masked_fill(logits &lt; vals[-1], float(<span class="st">"-inf"</span>))
+    <span class="cm"># ③ Softmax + 采样 + 推进状态机</span>
+    probs = torch.softmax(logits, dim=-1)
+    tok_id = int(torch.multinomial(probs, num_samples=1).item())
+    processor.advance(tok_id)
+    <span class="kw">return</span> tok_id</pre>
+    </div>
+  </div>
+  <p class="note">白板加分点：指出 <code>k = min(top_k, num_valid_tokens)</code> 这行防御——如果当前合法候选只有 2 个（比如枚举 <code>"c"</code> / <code>"f"</code>）而 <code>top_k=40</code>，直接取第 40 大的阈值会取到 <code>-inf</code>，可能导致边界判断把所有元素都当成 <code>&lt; -inf</code> 或把非法项放进来（用严格小于 <code>&lt;</code> 可以防止把有限值抹掉，但取 <code>min(top_k, num_valid)</code> 更干净安全）。</p>
+</section>
+
+<!-- ==================== 11. 高频追问 ==================== -->
+<section id="qa" class="stack">
+  <div class="sec-head"><span class="eyebrow">面试实战</span><h2>14 道高频追问与参考答法</h2></div>
+  <div class="tools">
+    <button type="button" id="openAll">全部展开</button>
+    <button type="button" id="closeAll">全部收起</button>
+  </div>
+
+  <div class="qa">
+    <details>
+      <summary>1. 工程上如何让大模型稳定输出 JSON？请给一套完整的落地方案。</summary>
+      <div class="ans">
+        <p>不能只靠 Prompt，也不能以为开了约束解码就高枕无忧，生产上按<b>五层纵深防御</b>来答最稳：</p>
+        <p>① <b>Prompt 与 Schema 设计</b>：扁平化 Schema、把 <code>reasoning</code> 字段放 <code>answer</code> 前面、提供 1–2 个正反 Few-shot、降低采样温度（0–0.3），支持的接口用 Assistant Prefill 预填 <code>{</code> 直接掐掉寒暄与 <code>```json</code> 围栏；② <b>推理硬约束</b>：优先开 <code>Structured Outputs (json_schema + strict: true)</code> 或自部署 vLLM/SGLang 挂 XGrammar/llguidance，保证语法与字段 100% 合法；③ <b>模型对齐</b>：私有化小模型用真实 Schema 做 SFT 或以 Pydantic 校验当 RLVR 格式奖励；④ <b>解析与强校验</b>：先查 <code>finish_reason != "length"</code> 防截断脏修补，再按“剥 <code>&lt;think&gt;</code> 与围栏 → 轻量 <code>json_repair</code> → Pydantic/Zod 类型与业务规则校验”处理；⑤ <b>自愈与降级</b>：校验失败把精确 <code>ValidationError</code> 回传模型自愈重试（限 1–2 次），复杂推理拆成“先自由思考 + 小模型约束抽取”两阶段。</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>2. API 里的 JSON Mode（<code>json_object</code>）和 Structured Outputs（<code>json_schema, strict: true</code>）有什么本质区别？</summary>
+      <div class="ans">
+        <p><b>JSON Mode</b> 只在解码侧挂了通用 JSON 语法：它只能保证输出能被 <code>json.loads()</code> 解析，<b>不保证字段名、必填项、数据类型或枚举值符合你的预期</b>（模型吐空对象 <code>{}</code> 或编个新键名都算合法），且 Prompt 里必须显式包含 “JSON” 字样否则易报错或陷入无限空白符循环。</p>
+        <p><b>Structured Outputs</b> 则是把你的具体 JSON Schema 编译成专属自动机（约束解码），数学上 <b>100% 保证语法合法 + 字段齐全 + 类型/枚举精确匹配</b>。缺点是需要遵守严格 Schema 子集（<code>additionalProperties: false</code>、全部字段必填等），且在复杂推理任务上要注意把思考字段前置避免准确率掉点。</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>3. 约束解码、Prompt 规定格式、SFT 微调三者是什么关系？为什么不能互相替代？</summary>
+      <div class="ans">
+        <p>三者分别工作在<b>推理硬约束层、上下文软引导层、参数分布层</b>：</p>
+        <p>Prompt 成本最低、最灵活，但只改变条件概率的软偏置，永远存在长尾格式错误；SFT 能把模型内部表征对齐到结构化输出习惯，但无法适应线上动态变更的新 Schema 或实时枚举值；约束解码在数学上 100% 保证语法合法，却无法提升模型语义理解能力，如果模型本身完全不懂该 Schema，强行 Mask 只会让它从极低概率的尾部硬凑出“语法合法的胡说八道”。</p>
+        <p><b>最佳实践是三者叠加</b>：SFT 训好结构化/工具调用底子 + Prompt 清晰交代字段语义与约束 + 约束解码做 100% 语法兜底。</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>4. Grammar Mask 应该放在 Temperature、Top-K、Top-P、Softmax 的什么位置？顺序反了会怎样？</summary>
+      <div class="ans">
+        <p>标准顺序是：<code>LM Head Logits →（可选重复惩罚）→ Grammar Mask（非法置 -inf）→ Temperature → Top-K / Top-P → Softmax → 采样</code>。</p>
+        <p><b>顺序反了的两个严重后果</b>：① 如果先做 Top-K / Top-P 再做 Grammar Mask，假设模型想先说一句“好的，下面是 JSON”，前 K 个最高概率 token 全是自然语言，被 Top-K 留下来后又被 Grammar Mask 全部清成 <code>-inf</code>，结果整行 logits 全为 <code>-inf</code>，Softmax 直接输出 <code>NaN</code> 导致推理崩溃；② 即使没全清光，先 Softmax 再置零也不等价于在合法子集上重归一化（或者破坏 Top-P 累计概率阈值的语义）。</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>5. 词表有 15 万个 token，每步检查合法性不会把推理拖垮吗？XGrammar 和 llguidance 怎么做到几十微秒的？</summary>
+      <div class="ans">
+        <p>朴素方案每步在 CPU 上遍历 15 万 token 跑解析器，确实需要 30–100ms，比 GPU 算一层还慢，直接打爆 TPOT。现代引擎靠四招把开销压到几乎为零：</p>
+        <p>① <b>XGrammar 词表上下文双分法</b>：对 PDA 的每个规则位置，把词表预先拆成 &gt;99% 的<b>上下文无关 token</b>（离线一次性编译成紧凑位图缓存）和 &lt;1% 的<b>上下文相关 token</b>（仅几十到几百个跨规则闭合边界的 token，在线动态查栈），计算量直接砍掉两个数量级；② <b>llguidance 词表 Trie 剪枝</b>：把 15 万词表压成前缀 Trie，和惰性 Lexer DFA 同步走，非法前缀整棵子树一次性跳过；③ <b>紧凑 Bitmask</b>：152k 词表压缩成 <code>int32</code> 位图仅 ~19 KB/请求，由融合 CUDA kernel 一次写完；④ <b>CPU-GPU 异步 Overlap</b>：CPU 构建下一轮 Bitmask 的 ~40μs 完全掩藏在 GPU 计算 Transformer 前向的几毫秒里。</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>6. 什么是分词边界错位（Tokenization Misalignment）？跨边界 BPE Token 和多字节中文怎么处理？</summary>
+      <div class="ans">
+        <p>语法约束定义在字符/字节级，而 LLM 解码在 BPE 子词级。常见问题有三类：</p>
+        <p>① <b>跨语法边界 token</b>：例如 <code>": "</code>、<code>"},\n"</code> 同时跨了多个语法终结符。引擎绝不能把它们禁掉逼模型逐字符吐（那样会导致严重 OOD 和速度暴跌），而要在自动机上对 token 字节串做多步复合转移 <code>δ*(s, bytes(tok))</code>，只要整串走通且终点存活，就允许该合并 token。</p>
+        <p>② <b>Prompt 尾部断裂（Token Healing）</b>：Prompt 结尾把一个本该合并的高频 token（如 <code>"://"</code>）从中间切成了 <code>":"</code>，模型续写 <code>"//"</code> 概率极低。解法是回退最后一个边界 token，再以该 token 的文本做前缀约束重新采样。</p>
+        <p>③ <b>UTF-8 多字节字符被拆开</b>：Byte-Level BPE 会把一个汉字拆成残缺的 1–2 字节 token，因此底层自动机必须编译在 <b>UTF-8 字节级（256 字母表）</b> 而非 Unicode 字符级。</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>7. 正则（FSM/DFA）和上下文无关文法（CFG/PDA）有什么区别？JSON Schema 到底属于哪一种？</summary>
+      <div class="ans">
+        <p>DFA 没有调用栈、状态数有限，只能识别正则语言；PDA（或 Earley）自带栈结构，能识别任意深度递归嵌套的上下文无关语言。</p>
+        <p><b>不含递归引用、深度有界的 JSON Schema</b> 可以展开成正则表达式并编译成 DFA（Outlines / 早期 SGLang 的做法）；但<b>通用 JSON（任意嵌套对象/数组）或带递归 <code>$ref</code> 的 JSON Schema、以及 SQL / 代码语法</b>本质上是 CFG，纯 DFA 要么表达不了，要么强行展开固定深度引发状态爆炸，必须用 PDA / Earley（XGrammar / llguidance）处理。</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>8. 为什么开启严格 JSON 约束后，模型在数学和推理任务上准确率反而掉点？工程上怎么解决？</summary>
+      <div class="ans">
+        <p>Tam 等人（2024, <i>Let Me Speak Freely?</i>）证明：直接用严格 Schema 约束推理任务会显著拉低准确率。原因一是强制直接填结果字段剥夺了模型用自然语言展开 CoT 的“草稿算力”；二是密集的 JSON 语法符号与结构掩码扭曲了模型在预训练/后训练中习得的推理分布。</p>
+        <p><b>三大工程解法</b>：① 在 Schema 里增加 <code>"reasoning"</code> 字段，且<b>必须排在 <code>"answer"</code> 之前</b>（利用自回归因果顺序先想后答）；② 搭配推理模型（DeepSeek-R1 / Qwen3）使用 <b>Structural Tag</b>：<code>&lt;think&gt;...&lt;/think&gt;</code> 内零约束自由思考，闭合后立刻进入严格 JSON 约束；③ 拆成两步：自由文本推理 → 便宜小模型 + 约束解码提取 JSON。</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>9. 什么是 Jump-Forward（压缩状态机跳步）？它有什么加速原理和潜在坑？</summary>
+      <div class="ans">
+        <p>SGLang 提出的 Jump-Forward 利用了一个事实：JSON 里 <code>{"city": "</code>、<code>", "temp": </code> 这类固定键名与标点没有任何信息熵，状态机上只有唯一一条单出度路径。压缩 FSM 把连续确定性字符合并成一条长边；解码走到此处时，引擎直接把整段骨架字符串拼入序列，一次性作为 Prefill 喂进模型更新 KV Cache，跳过原本需要十几次的串行 GPU Decode——甚至能让结构化生成比自由生成还快。</p>
+        <p><b>两个潜在坑</b>：① <b>Retokenization 边界错位</b>：拼接固定文本后重新 tokenize，可能和前一个自由值末尾的字符粘连成一个不同的 BPE token，导致 KV Cache 无法直接复用需要回退重算最后几个 token；② 与异步批量调度、某些投机解码流程组合时实现较复杂。</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>10. 为什么约束解码的采样结果不等于“真实全局条件分布 P(y | y ∈ L)”？有什么学术改进方向？</summary>
+      <div class="ans">
+        <p>约束解码每步只按当前局部合法集重归一化：<code>P_local(x_t | x_&lt;t) ∝ P(x_t | x_&lt;t)·I[x_t ∈ V_t]</code>。而根据贝叶斯法则，真实全局后验应当乘上<b>未来路径落在合法语言 L 里的概率</b> <code>P(x_{&gt;t} ∈ L | x_{≤t})</code>。缺少这个未来配分函数，模型可能选进一条“当前一步概率高、但后面只能靠极低概率勉强满足约束”的坏分支（Myopic / Dead-end Bias）。</p>
+        <p>学术界（如 GenLM / Loula et al. 2025）用 <b>Sequential Monte Carlo（SMC 粒子滤波）</b>并行跑 <code>N</code> 个粒子，每步用合法总质量 <code>Z_t = Σ_{v∈V_t} P(v|x_&lt;t)</code> 作为重要性权重定期重采样，在增加推理算力的前提下渐近恢复真实全局分布。</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>11. 约束解码如何与 Speculative Decoding（投机解码）协同？</summary>
+      <div class="ans">
+        <p>如果草稿模型不加语法掩码，它猜出的 token 一旦非法，目标大模型在验证阶段该 token 概率为 0，必然整批拒绝，投机解码彻底退化。因此需要两点协同：</p>
+        <p>① <b>草稿模型与目标模型共享同一份语法状态机</b>，草稿每吐 1 个 token 就同步做一次 Grammar Mask 与 <code>advance()</code>；② <b>支持 O(1) 状态回滚（Rollback）</b>：目标模型并行验证 <code>K</code> 个草稿 token，若在第 <code>j</code> 个位置拒绝并重采样出新 token，必须立刻把语法栈回滚到第 <code>j-1</code> 步，再用新 token 推进。XGrammar 的持久化树状栈（Persistent Stack）与 vLLM V1 批处理掩码正是为此设计的。</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>12. 工具调用在 <code>tool_choice="auto"</code> 模式下，怎么既允许自由回复又保证调用时参数严格合法？</summary>
+      <div class="ans">
+        <p>早期引擎因为事先不知道模型是要直接回复自然语言还是调工具，<code>auto</code> 模式下干脆关掉约束解码，只靠事后正则解析，所以偶尔会出格式错。现代解法是 <b>Structural Tag（标签触发式约束解码）</b>：</p>
+        <p>把顶层文法写成“任意自由文本 + 检测到特定起始触发串（如 <code>&lt;tool_call&gt;</code> 或具体工具名前缀）时动态切入对应的严格 JSON Schema 子文法 + 匹配闭合标签 <code>&lt;/tool_call&gt;</code> 后恢复自由文本”。这样模型想闲聊就自由聊，一旦决定调工具，从参数第一个字节起立刻进入 100% 严格约束。</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>13. OpenAI Structured Outputs 为什么强制 <code>additionalProperties: false</code> 且全部属性放 <code>required</code>？</summary>
+      <div class="ans">
+        <p>全是出于<b>编译复杂度与状态空间爆炸</b>的现实权衡：JSON 对象本身键无序且可选。如果 <code>n</code> 个属性既可选又能任意排列，自动机必须记录“哪几个键已经出现过”，子集状态数达到 <code>2^n</code>，再加上任意键序就是 <code>n!</code> 爆炸。强制固定属性顺序 + 全部必填（可选值用 <code>["string", "null"]</code> 表达）+ 禁止额外未声明键，能把对象编译压缩成一条干净的线性序列，既防住了编译 OOM/超时，又极大降低了运行时掩码开销。</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>14. 如果线上某一步解码出现所有 token 都被 Mask 成 <code>-inf</code>（NaN 报错），可能是什么原因？怎么排查和兜底？</summary>
+      <div class="ans">
+        <p>最常见五大根因：① <b>LogitsProcessor 顺序写反</b>（先 Top-K/Top-P 后 Mask）；② <b>死状态未裁剪</b>（走入无法抵达接受态的分支，或空集正则如互斥交集）；③ <b>特殊停止 Token（EOS / <code>&lt;|im_end|&gt;</code>）未正确绑定到语法接受态</b>；④ <b>Tokenization 编解码不一致</b>（引擎拿到的词表映射与模型实际 Tokenizer 的 <code>added_tokens</code> / byte fallback 不一致）；⑤ <b>投机解码/前缀缓存回滚漏步</b>导致语法状态与实际已生成 token 脱节。</p>
+        <p>线上兜底策略：初始化阶段校验语法非空；Bitmask 应用前断言 <code>allowed.any()</code>；若异常命中全零掩码，及时记录当前前缀与状态机快照告警，并返回可控错误（切勿静默放开掩码把脏数据透传给下游）。</p>
+      </div>
+    </details>
+  </div>
+</section>
+
+<!-- ==================== 12. 2 分钟答题模板 ==================== -->
+<section id="tpl" class="stack">
+  <div class="sec-head"><span class="eyebrow">面试收尾</span><h2>2 分钟结构化答题模板</h2></div>
+  <ol class="tpl">
+    <li><b>先给“稳定输出 JSON”五层工程全景（25 秒）：</b>线上不会只靠 Prompt，而是五层纵深防御——Schema 扁平化与 <code>reasoning</code> 置前 + Prefill 预填 <code>{</code> → 推理侧开 <code>Structured Outputs (strict: true)</code>（区分只保语法不保字段的 JSON Mode）→ 小模型配合 SFT/RLVR → 严查 <code>finish_reason != "length"</code> + 剥围栏/<code>json_repair</code>/Pydantic 校验 → 带报错信息自愈重试（或自由思考 + 小模型约束抽取两阶段）。</li>
+    <li><b>切入约束解码本质与管线位置（20 秒）：</b>把形式语法（正则/JSON Schema/CFG）编译成自动机，在 <code>LM Head</code> 之后、<code>Top-K/Top-P/Softmax</code> 之前把非法 token 的 logits 置为 <code>-inf</code>，再采样并推进状态机，把格式合法率拉到数学意义上的 100%。</li>
+    <li><b>讲清表达力与分词难点（25 秒）：</b>表达力按乔姆斯基谱系分成 Trie（枚举）、DFA（正则/定深 JSON）、PDA/Earley（任意嵌套 CFG/代码）。核心底层坑是<b>字符级语法与 BPE Token 的错位</b>——必须用 UTF-8 字节级自动机计算多字节复合转移支持 <code>": "</code> 这类跨边界 token，并用 Token Healing 弥合 Prompt 截断。</li>
+    <li><b>亮出工程加速原理（25 秒）：</b>15 万词表每步暴力遍历会拖垮延迟。主流加速有三条路线：Outlines 的 DFA 预索引、SGLang 的 Compressed FSM（Jump-Forward 跳过无信息熵的固定骨架）、以及如今 vLLM/SGLang 主力的 <b>XGrammar</b>（词表按上下文无关 99%+ / 相关 &lt;1% 拆分 + 19 KB Bitmask + 持久栈 + CPU-GPU Overlap，压到 ~40μs）与 <b>llguidance</b>（增量 Earley + 词表 Trie 剪枝，冷启动仅毫秒级）。</li>
+    <li><b>主动点出深水坑与解法（25 秒）：</b>① <i>Let Me Speak Freely?</i> 说明直接锁死 Schema 会伤推理能力，工程上把 <code>reasoning</code> 放 <code>answer</code> 前，或用 Structural Tag 让 <code>&lt;think&gt;</code> 自由思考后再切约束；② 局部掩码不等于全局条件分布（前沿用 SMC 修正）；③ 投机解码需草稿同步 Mask 且支持 O(1) 栈回滚；④ 语法合法不等于语义正确，生产仍需关注 Schema 缓存命中、<code>max_tokens</code> 截断与业务校验。</li>
+  </ol>
+
+  <p class="note"><b>常见失分点避雷：</b>答“稳定输出 JSON”时只说写 Prompt 或把 JSON Mode 当成能保证字段匹配；不检查 <code>finish_reason == "length"</code> 就盲用 <code>json_repair</code> 修出静默残缺数据；把 Grammar Mask 放在 Top-K/Top-P 之后；以为所有 JSON Schema 都能无痛转成 DFA；答不出“为什么开约束解码后推理变差”；以及忽略 15 万词表的延迟瓶颈与 Overlap 优化。</p>
+
+  <div class="src">
+    <b>主要参考资料：</b>
+    <ul>
+      <li>Willard &amp; Louf (2023), <i>Efficient Guided Generation for Large Language Models</i>（Outlines FSM 预索引）</li>
+      <li>Zheng et al. (2024), <i>SGLang: Efficient Execution of Structured Language Model Programs</i>（Compressed FSM / Jump-Forward）</li>
+      <li>Dong et al. (2024), <i>XGrammar: Flexible and Efficient Structured Generation Engine for Large Language Models</i>（词表双分法、持久栈、Overlap 与 Structural Tag）</li>
+      <li>Microsoft Guidance / <code>llguidance</code>（增量 Earley 解析器 + 字节级 Lexer DFA + 词表 Trie 剪枝）</li>
+      <li>Tam et al. (2024), <i>Let Me Speak Freely? A Study on the Impact of Format Restrictions on Performance of Large Language Models</i></li>
+      <li>Loula et al. (2025), <i>Syntactic and Semantic Control of Large Language Models via Sequential Monte Carlo</i>（SMC 修正局部掩码分布失真）</li>
+    </ul>
+  </div>
+</section>
+
+</div>
+
+<script>
+(function(){
+  "use strict";
+  function $(id){ return document.getElementById(id); }
+  function h(tag, txt, cls){
+    var e = document.createElement(tag);
+    if(cls) e.className = cls;
+    if(txt !== undefined) e.textContent = txt;
+    return e;
+  }
+  function el(tag, attrs, parent, txt){
+    var e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for(var k in attrs) e.setAttribute(k, attrs[k]);
+    if(txt !== undefined) e.textContent = txt;
+    if(parent) parent.appendChild(e);
+    return e;
+  }
+  function seg(containerId, items, activeKey, onPick){
+    var box = $(containerId);
+    box.innerHTML = "";
+    items.forEach(function(it){
+      var b = document.createElement("button");
+      b.type = "button";
+      b.textContent = it[1];
+      b.setAttribute("aria-pressed", String(it[0] === activeKey));
+      b.addEventListener("click", function(){ onPick(it[0]); });
+      box.appendChild(b);
+    });
+  }
+
+  /* ================== LAB 1: 逐步掩码、Top-K 顺序陷阱与 Jump-Forward ================== */
+  // Schema: {"city": string, "temp": int, "unit": "c"|"f"}
+  var STEPS = [
+    {
+      state: "ROOT_START",
+      desc: "根节点起点：只允许以 `{` 或 `{\"` 开头（自然语言全部被屏蔽）",
+      jumpable: true,
+      jumpText: "{\"city\": \"",
+      chosen: "{\"city\": \"",
+      normalChosen: "{\"",
+      cands: [
+        {tok: "好的", logit: 4.8, ok: false, note: "自然语言开场白"},
+        {tok: "```json", logit: 4.1, ok: false, note: "Markdown 围栏"},
+        {tok: "{\"", logit: 3.4, ok: true, note: "跨边界合并 token ✓"},
+        {tok: "{", logit: 2.9, ok: true, note: "单字符左括号 ✓"},
+        {tok: "北京", logit: 2.2, ok: false, note: "直接答正文"},
+        {tok: "[", logit: 1.5, ok: false, note: "根节点需 object"}
+      ]
+    },
+    {
+      state: "OBJ_KEY_1",
+      desc: "首个必填键名：Schema 固定首键为 `city`，模型偏好 `location` 必须被屏蔽",
+      jumpable: true,
+      normalChosen: "city",
+      cands: [
+        {tok: "location", logit: 5.1, ok: false, note: "未在 Schema 定义"},
+        {tok: "name", logit: 4.2, ok: false, note: "未在 Schema 定义"},
+        {tok: "city", logit: 3.7, ok: true, note: "匹配唯一首键 ✓"},
+        {tok: "temp", logit: 3.0, ok: false, note: "顺序错误（需先 city）"},
+        {tok: "ci", logit: 2.4, ok: true, note: "city 的合法前缀 ✓"},
+        {tok: "unit", logit: 1.9, ok: false, note: "顺序错误"}
+      ]
+    },
+    {
+      state: "KEY1_SEP",
+      desc: "键值分隔符 + 字符串起点：支持 BPE 跨边界 token `\": \"` 一步跨越 4 个状态",
+      jumpable: true,
+      normalChosen: "\": \"",
+      cands: [
+        {tok: "\": \"", logit: 5.4, ok: true, note: "跨 4 状态合并 token ✓"},
+        {tok: "\":", logit: 4.3, ok: true, note: "部分跨边界 ✓"},
+        {tok: "\"", logit: 3.1, ok: true, note: "仅闭合键名引号 ✓"},
+        {tok: "\": ", logit: 2.8, ok: true, note: "跨 3 状态 ✓"},
+        {tok: "\": 1", logit: 1.9, ok: false, note: "city 必须是 string"},
+        {tok: ",", logit: 0.7, ok: false, note: "缺少冒号与值"}
+      ]
+    },
+    {
+      state: "STR_CITY_VAL",
+      desc: "自由字符串值区：绝大多数普通词都是上下文无关合法 token（模型按语义自由生成）",
+      jumpable: false,
+      normalChosen: "北京",
+      cands: [
+        {tok: "北京", logit: 6.2, ok: true, note: "合法字符串内容 ✓"},
+        {tok: "Beijing", logit: 4.5, ok: true, note: "合法字符串内容 ✓"},
+        {tok: "上海", logit: 3.1, ok: true, note: "合法字符串内容 ✓"},
+        {tok: "北京市", logit: 2.9, ok: true, note: "合法字符串内容 ✓"},
+        {tok: "\n", logit: 1.8, ok: false, note: "未转义换行非法"},
+        {tok: "\", \"temp\": ", logit: 0.9, ok: true, note: "空串直接闭合（合法）"}
+      ]
+    },
+    {
+      state: "KEY2_SKELETON",
+      desc: "闭合 city 并进入第 2 个必填字段 `temp`：确定性语法骨架，Jump-Forward 可直接跳过！",
+      jumpable: true,
+      jumpText: "\", \"temp\": ",
+      normalChosen: "\", \"temp\": ",
+      cands: [
+        {tok: "\", \"temp\": ", logit: 4.9, ok: true, note: "跨字段大合并 token ✓"},
+        {tok: "\", \"temperature\": ", logit: 4.4, ok: false, note: "键名拼写不在 Schema"},
+        {tok: "\",", logit: 3.8, ok: true, note: "闭合值+逗号 ✓"},
+        {tok: "\"}", logit: 2.5, ok: false, note: "缺少必填字段 temp/unit"},
+        {tok: "市", logit: 2.1, ok: true, note: "继续 city 字符串 ✓"},
+        {tok: "\"", logit: 1.9, ok: true, note: "闭合引号 ✓"}
+      ]
+    },
+    {
+      state: "INT_TEMP_VAL",
+      desc: "整数类型约束：`temp` 为 integer，禁止引号、小数点与单位后缀（如 `12°C`）",
+      jumpable: false,
+      normalChosen: "12",
+      cands: [
+        {tok: "\"12\"", logit: 4.7, ok: false, note: "字符串不符 integer"},
+        {tok: "12°C", logit: 4.2, ok: false, note: "带单位非法"},
+        {tok: "12", logit: 3.9, ok: true, note: "合法整数 ✓"},
+        {tok: "12.5", logit: 3.3, ok: false, note: "浮点数不符 integer"},
+        {tok: "-", logit: 1.8, ok: true, note: "负号前缀 ✓"},
+        {tok: "null", logit: 1.2, ok: false, note: "未声明 nullable"}
+      ]
+    },
+    {
+      state: "KEY3_SKELETON",
+      desc: "进入第 3 个字段 `unit`：固定骨架 `\", \"unit\": \"`（Jump-Forward 免前向）",
+      jumpable: true,
+      jumpText: ", \"unit\": \"",
+      normalChosen: ", \"unit\": \"",
+      cands: [
+        {tok: ", \"unit\": \"", logit: 5.2, ok: true, note: "合法骨架合并 token ✓"},
+        {tok: ", \"unit\": ", logit: 4.0, ok: true, note: "合法前缀 ✓"},
+        {tok: "}", logit: 3.2, ok: false, note: "缺少必填字段 unit"},
+        {tok: ",", logit: 2.7, ok: true, note: "合法逗号 ✓"},
+        {tok: ".0", logit: 2.0, ok: false, note: "integer 禁止小数"},
+        {tok: "°C", logit: 1.4, ok: false, note: "非法字符"}
+      ]
+    },
+    {
+      state: "ENUM_UNIT",
+      desc: "枚举约束 `enum: [\"c\", \"f\"]`：即使模型强烈想输出 `celsius`，也被强制屏蔽",
+      jumpable: false,
+      normalChosen: "c\"}",
+      cands: [
+        {tok: "celsius", logit: 5.5, ok: false, note: "不在 enum [\"c\",\"f\"]"},
+        {tok: "C", logit: 4.8, ok: false, note: "大小写敏感，非法"},
+        {tok: "摄氏度", logit: 3.9, ok: false, note: "不在枚举内"},
+        {tok: "c\"}", logit: 3.1, ok: true, note: "枚举值 + 闭合对象 ✓"},
+        {tok: "c\"", logit: 2.6, ok: true, note: "枚举值 + 引号 ✓"},
+        {tok: "f\"}", logit: 1.4, ok: true, note: "枚举值 f + 闭合 ✓"}
+      ]
+    }
+  ];
+
+  // Jump-Forward 折叠后的步进映射：把连续确定性骨架步骤压成自动跳步
+  // 正常模式：8 步逐一执行；Jump 模式：第 0,1,2 合并为 1 次跳步，第 4、6 自动跳步，仅 3、5、7 需要 GPU Forward！
+  var curOrder = "correct"; // "correct" | "wrong"
+  var curStepIdx = 0;
+
+  function softmaxFromLogits(arr){
+    var mx = -Infinity;
+    arr.forEach(function(v){ if(v > mx) mx = v; });
+    if(!isFinite(mx)) return arr.map(function(){ return NaN; });
+    var exps = arr.map(function(v){ return isFinite(v) ? Math.exp(v - mx) : 0; });
+    var sum = exps.reduce(function(a,b){ return a+b; }, 0);
+    return exps.map(function(e){ return sum > 0 ? e / sum : NaN; });
+  }
+
+  function renderLab1(){
+    var K = parseInt($("l1K").value, 10) || 2;
+    var useJump = $("l1Jump").checked;
+    $("l1Kv").textContent = String(K);
+
+    var st = STEPS[curStepIdx];
+
+    // 构建已生成序列与统计
+    var stream = $("l1Stream");
+    stream.innerHTML = "";
+    var fwdCount = 0, savedCount = 0;
+
+    for(var i = 0; i <= curStepIdx; i++){
+      var item = STEPS[i];
+      if(useJump && (i === 0 || i === 1 || i === 2)){
+        // 在 Jump 模式下，0/1/2 三步被一次骨架跳步替代
+        if(i === 0){
+          var p0 = h("span", "", "tok-pill jmp" + (curStepIdx <= 2 ? " cur" : ""));
+          p0.appendChild(document.createTextNode("{\"city\": \""));
+          p0.appendChild(h("span", "Jump 省3步", "sub"));
+          stream.appendChild(p0);
+        }
+        savedCount++;
+        continue;
+      }
+      if(useJump && item.jumpable){
+        savedCount++;
+        var pj = h("span", "", "tok-pill jmp" + (i === curStepIdx ? " cur" : ""));
+        pj.appendChild(document.createTextNode(item.normalChosen));
+        pj.appendChild(h("span", "Jump", "sub"));
+        stream.appendChild(pj);
+      } else {
+        fwdCount++;
+        var pg = h("span", "", "tok-pill gen" + (i === curStepIdx ? " cur" : ""));
+        pg.appendChild(document.createTextNode(item.normalChosen));
+        pg.appendChild(h("span", "GPU#" + fwdCount, "sub"));
+        stream.appendChild(pg);
+      }
+    }
+
+    // 计算本步分布（区分正确顺序 Mask→Top-K vs 错误顺序 Top-K→Mask）
+    var cands = st.cands;
+    var sortedIdx = cands.map(function(_, idx){ return idx; }).sort(function(a,b){ return cands[b].logit - cands[a].logit; });
+    var logitsAfter = [];
+    var reasonFlags = [];
+
+    if(curOrder === "correct"){
+      // 先 Mask，再在合法集合内取 Top-K
+      var validSorted = sortedIdx.filter(function(idx){ return cands[idx].ok; });
+      var keptSet = {};
+      validSorted.slice(0, K).forEach(function(idx){ keptSet[idx] = true; });
+      for(var j = 0; j < cands.length; j++){
+        if(!cands[j].ok){
+          logitsAfter.push(-Infinity);
+          reasonFlags.push("语法屏蔽");
+        } else if(!keptSet[j]){
+          logitsAfter.push(-Infinity);
+          reasonFlags.push("Top-K 裁掉");
+        } else {
+          logitsAfter.push(cands[j].logit);
+          reasonFlags.push("保留");
+        }
+      }
+    } else {
+      // 错误顺序：先 Top-K，再 Mask
+      var topKSet = {};
+      sortedIdx.slice(0, K).forEach(function(idx){ topKSet[idx] = true; });
+      for(var j2 = 0; j2 < cands.length; j2++){
+        if(!topKSet[j2]){
+          logitsAfter.push(-Infinity);
+          reasonFlags.push("Top-K 提前裁掉");
+        } else if(!cands[j2].ok){
+          logitsAfter.push(-Infinity);
+          reasonFlags.push("后置语法屏蔽");
+        } else {
+          logitsAfter.push(cands[j2].logit);
+          reasonFlags.push("幸存");
+        }
+      }
+    }
+
+    var probs = softmaxFromLogits(logitsAfter);
+    var crashed = probs.every(function(p){ return isNaN(p); });
+    var validTotal = cands.filter(function(c){ return c.ok; }).length;
+
+    // 找出本步胜出项（最高概率）
+    var bestIdx = -1, bestP = -1;
+    probs.forEach(function(p, idx){ if(!isNaN(p) && p > bestP){ bestP = p; bestIdx = idx; } });
+
+    $("l1Step").textContent = (curStepIdx + 1) + " / " + STEPS.length;
+    $("l1State").textContent = "状态：" + st.state;
+    $("l1Fwd").textContent = fwdCount + " 次";
+    $("l1Saved").textContent = useJump ? ("Jump 省 " + savedCount + " 步") : "未启用 Jump";
+    $("l1Valid").textContent = validTotal + " / " + cands.length;
+
+    if(useJump && st.jumpable){
+      $("l1Pick").textContent = st.normalChosen;
+      $("l1Prob").textContent = "确定性骨架免采样";
+    } else if(crashed){
+      $("l1Pick").textContent = "NaN 崩溃！";
+      $("l1Prob").textContent = "合法项已被 Top-K 裁空";
+    } else {
+      $("l1Pick").textContent = cands[bestIdx].tok;
+      $("l1Prob").textContent = "重归一化概率 " + (bestP * 100).toFixed(1) + "%";
+    }
+
+    // 渲染候选条
+    var list = $("l1Cands");
+    list.innerHTML = "";
+    cands.forEach(function(c, idx){
+      var isWin = !crashed && idx === bestIdx;
+      var cls = "cand";
+      if(crashed && c.ok) cls += " crash";
+      else if(isWin) cls += " picked";
+      else if(!isFinite(logitsAfter[idx])) cls += " masked";
+
+      var row = h("div", "", cls);
+      row.appendChild(h("span", JSON.stringify(c.tok), "tk"));
+      row.appendChild(h("span", "z=" + c.logit.toFixed(1), "lg"));
+
+      var bw = h("div", "", "barwrap");
+      var pVal = (!isNaN(probs[idx]) && probs[idx] > 0) ? probs[idx] * 100 : 0;
+      var bar = h("div", "", "bar " + (isWin ? "win" : (pVal > 0 ? "ok" : "no")));
+      bar.style.width = pVal.toFixed(1) + "%";
+      bw.appendChild(bar);
+      row.appendChild(bw);
+
+      var stTxt = crashed
+        ? (c.ok ? "被裁→NaN!" : "-inf")
+        : (pVal > 0 ? (pVal.toFixed(1) + "%") : reasonFlags[idx]);
+      row.appendChild(h("span", stTxt, "st"));
+      list.appendChild(row);
+    });
+
+    // Verdict
+    var vd = $("l1Verdict");
+    if(useJump && st.jumpable){
+      vd.className = "verdict ok";
+      vd.textContent = "【Jump-Forward 生效】" + st.desc + "。该位置属于单路径确定性语法骨架，引擎无需调用 GPU 前向与采样，直接将固定文本批量 Prefill 推进 KV Cache，整段 JSON 8 步最终只需 3 次 GPU 前向（仅在自由值 `city`/`temp`/`unit` 处推理）！";
+    } else if(crashed){
+      vd.className = "verdict err";
+      vd.textContent = "【顺序写反导致 NaN 崩溃！】在当前步骤（" + st.state + "），模型原始 Top-" + K + " 全是不合语法的干扰项（例如 `" + cands[sortedIdx[0]].tok + "`）。因为先跑了 Top-K 裁掉了所有合法 token，后置 Grammar Mask 把残存项全置为 -inf，Softmax 分母为 0 直接炸出 NaN！切换回「正确顺序：先 Mask 后 Top-K」即可修复。";
+    } else {
+      vd.className = "verdict";
+      vd.textContent = "【" + st.state + "】" + st.desc + "。经 Grammar Mask 屏蔽非法项并重归一化后，`" + cands[bestIdx].tok + "` 以 " + (bestP * 100).toFixed(1) + "% 成为合法最优候选（" + cands[bestIdx].note + "）。";
+    }
+
+    $("l1Prev").disabled = (curStepIdx === 0);
+    $("l1Next").disabled = (curStepIdx === STEPS.length - 1);
+  }
+
+  function renderL1Order(){
+    seg("l1Order", [
+      ["correct", "正确：Grammar Mask → Top-K → Softmax"],
+      ["wrong", "错误：Top-K → Grammar Mask（会 NaN）"]
+    ], curOrder, function(k){ curOrder = k; renderL1Order(); renderLab1(); });
+  }
+  renderL1Order();
+  $("l1K").addEventListener("input", renderLab1);
+  $("l1Jump").addEventListener("change", renderLab1);
+  $("l1Prev").addEventListener("click", function(){ if(curStepIdx > 0){ curStepIdx--; renderLab1(); } });
+  $("l1Next").addEventListener("click", function(){ if(curStepIdx < STEPS.length - 1){ curStepIdx++; renderLab1(); } });
+  $("l1Reset").addEventListener("click", function(){ curStepIdx = 0; renderLab1(); });
+  renderLab1();
+
+  /* ================== LAB 2: 词表开销、Overlap 与 Jump-Forward 延迟计算器 ================== */
+  function runLab2(){
+    var V = parseInt($("eVocab").value, 10) || 151936;
+    var B = parseInt($("eBatch").value, 10) || 16;
+    var tpot = parseFloat($("eTpot").value) || 12; // ms / GPU step
+    var L = parseInt($("eLen").value, 10) || 120;
+    var skelPct = parseFloat($("eSkel").value) || 35;
+    var cold = $("eCold").checked;
+
+    $("eBatchV").textContent = String(B);
+    $("eTpotV").textContent = String(tpot);
+    $("eLenV").textContent = String(L);
+    $("eSkelV").textContent = String(skelPct);
+
+    // int32 bitmask 显存占用（全 Batch）
+    var bytesPerReq = Math.ceil(V / 32) * 4;
+    var totalKB = (bytesPerReq * B) / 1024;
+    $("ekMem").textContent = totalKB >= 1024 ? (totalKB / 1024).toFixed(2) + " MB" : totalKB.toFixed(1) + " KB";
+
+    var vScale = V / 151936;
+    // 假设 CPU 多核并行（最多按 8 核分摊批内请求，单请求下无分摊）
+    var cpuWorkers = Math.min(B, 8);
+    var batchFactor = B / cpuWorkers; // 每核串行负责的请求数
+
+    // 5 套引擎参数模型（工程典型量级）
+    // cpuPerReqMs: 单请求单步 CPU 算掩码时间(ms); compileMs: 冷启动编译时间(ms); overlap: 是否 CPU-GPU 重叠; jumpRatio: 跳步节省比例
+    var baseTotal = L * tpot;
+    var engines = [
+      {
+        name: "无约束基准（自由生成）",
+        compileMs: 0,
+        cpuStepMs: 0,
+        overlap: true,
+        jump: false,
+        color: "var(--muted)"
+      },
+      {
+        name: "朴素逐词校验（无索引）",
+        compileMs: 0.5,
+        cpuStepMs: 42.0 * vScale * batchFactor,
+        overlap: false,
+        jump: false,
+        color: "var(--neg)"
+      },
+      {
+        name: "Outlines（FSM 预索引，串行）",
+        compileMs: 1400 * vScale,
+        cpuStepMs: 0.35 * batchFactor + 0.15,
+        overlap: false,
+        jump: false,
+        color: "var(--warn)"
+      },
+      {
+        name: "XGrammar（双分法 + CPU-GPU Overlap）",
+        compileMs: 28 * vScale,
+        cpuStepMs: (0.042 * (0.4 + 0.6 * vScale)) * batchFactor + 0.05,
+        overlap: true,
+        jump: false,
+        color: "var(--seq)"
+      },
+      {
+        name: "llguidance（Earley+Trie + Overlap）",
+        compileMs: 4 * vScale,
+        cpuStepMs: (0.055 * (0.5 + 0.5 * vScale)) * batchFactor + 0.05,
+        overlap: true,
+        jump: false,
+        color: "var(--tok)"
+      },
+      {
+        name: "XGrammar / SGLang + Jump-Forward",
+        compileMs: 28 * vScale,
+        cpuStepMs: (0.042 * (0.4 + 0.6 * vScale)) * batchFactor + 0.05,
+        overlap: true,
+        jump: true,
+        color: "var(--pos)"
+      }
+    ];
+
+    var rows = engines.map(function(e){
+      var effStep = e.overlap ? Math.max(tpot, e.cpuStepMs) : (tpot + e.cpuStepMs);
+      // 融合 GPU bitmask apply kernel 极小固定开销 ~0.04ms（除无约束外）
+      if(e.cpuStepMs > 0) effStep += 0.04;
+      var steps = L;
+      var prefillExtra = 0;
+      if(e.jump && skelPct > 0){
+        // 骨架段可跳步，但每跳一段会付出一小笔批量 prefill 开销（约 0.18 * tpot）
+        var skipped = Math.round(L * (skelPct / 100));
+        var chunks = Math.max(1, Math.round(skipped / 6));
+        steps = Math.max(1, L - skipped);
+        prefillExtra = chunks * (tpot * 0.22);
+      }
+      var comp = cold ? e.compileMs : 0;
+      var total = comp + steps * effStep + prefillExtra;
+      return {
+        name: e.name, color: e.color, comp: comp,
+        cpuStep: e.cpuStepMs, effStep: effStep, total: total,
+        ratio: total / baseTotal, skipped: L - steps
+      };
+    });
+
+    $("ekBase").textContent = Math.round(baseTotal) + " ms";
+    var rXg = rows[3], rJmp = rows[5];
+    $("ekXg").textContent = Math.round(rXg.total) + " ms";
+    $("ekXgSub").textContent = ((rXg.ratio - 1) * 100 >= 0 ? "+" : "") + ((rXg.ratio - 1) * 100).toFixed(1) + "% 相对基准";
+    $("ekJmp").textContent = Math.round(rJmp.total) + " ms";
+    $("ekJmpSub").textContent = "跳过 " + rJmp.skipped + " 步（" + ((rJmp.ratio - 1) * 100).toFixed(1) + "%）";
+
+    // 绘制横向柱状图
+    var svg = $("ePlot");
+    svg.innerHTML = "";
+    var W = 920, H = 245, Lx = 268, Rx = 96, Ty = 18, rowH = 34;
+    // 为了不让朴素方案把其他柱子压扁，设置合理截断上限
+    var maxBar = Math.max(baseTotal * 2.2, rows[2].total * 1.15, rows[3].total * 1.4);
+    var chartW = W - Lx - Rx;
+
+    // 基准竖线
+    var baseX = Lx + Math.min(1, baseTotal / maxBar) * chartW;
+    el("line", {x1: baseX, y1: Ty - 6, x2: baseX, y2: Ty + rows.length * rowH, style: "stroke:var(--line-strong);stroke-width:1.2;stroke-dasharray:4 3"}, svg);
+
+    rows.forEach(function(r, idx){
+      var y = Ty + idx * rowH;
+      el("text", {x: Lx - 10, y: y + 17, "text-anchor": "end", "class": "m", style: "font-size:12px"}, svg, r.name);
+      var frac = Math.min(1, r.total / maxBar);
+      var bw = Math.max(4, frac * chartW);
+      el("rect", {x: Lx, y: y + 4, width: bw, height: 20, rx: 4, style: "fill:" + r.color + ";opacity:.85;stroke:none"}, svg);
+      var clipMark = r.total > maxBar ? "（超量程）" : "";
+      el("text", {x: Lx + bw + 8, y: y + 18, "class": "m", style: "font-size:11.5px"}, svg, Math.round(r.total) + " ms" + clipMark);
+    });
+    el("text", {x: baseX, y: H - 6, "text-anchor": "middle", "class": "s"}, svg, "虚线 = 无约束基准 (" + Math.round(baseTotal) + " ms)");
+
+    // 填表
+    var tb = $("eTbl");
+    tb.innerHTML = "";
+    rows.forEach(function(r, idx){
+      var tr = document.createElement("tr");
+      tr.appendChild(h("th", r.name));
+      tr.appendChild(h("td", r.comp.toFixed(1) + " ms", "num"));
+      tr.appendChild(h("td", r.cpuStep < 1 ? (r.cpuStep * 1000).toFixed(0) + " μs" : r.cpuStep.toFixed(2) + " ms", "num"));
+      tr.appendChild(h("td", r.effStep.toFixed(2) + " ms", "num"));
+      tr.appendChild(h("td", Math.round(r.total) + " ms", "num"));
+      var diffPct = (r.ratio - 1) * 100;
+      var cls = idx === 0 ? "num" : (diffPct < -2 ? "num posv" : (diffPct > 25 ? "num negv" : "num"));
+      tr.appendChild(h("td", idx === 0 ? "1.00×" : (r.ratio.toFixed(2) + "× (" + (diffPct >= 0 ? "+" : "") + diffPct.toFixed(1) + "%)"), cls));
+      tb.appendChild(tr);
+    });
+
+    // 结论判断
+    var naiveR = rows[1], outR = rows[2];
+    var vmsg = "在 |V|=" + V.toLocaleString() + "、Batch=" + B + "、TPOT=" + tpot + "ms 下，单步全 Batch 位图仅占 " + $("ekMem").textContent + "。";
+    vmsg += "朴素逐词校验把总耗时拖慢到无约束的 " + naiveR.ratio.toFixed(1) + " 倍；而 XGrammar 通过词表双分与 CPU-GPU Overlap 把单步 CPU 掩码（" + (rXg.cpuStep < 1 ? (rXg.cpuStep * 1000).toFixed(0) + "μs" : rXg.cpuStep.toFixed(2) + "ms") + "）完全掩藏进 GPU 前向，几乎零额外开销。";
+    if(cold){
+      vmsg += "未命中缓存时，Outlines 首次建索引会引入约 " + Math.round(outR.comp) + "ms 冷启动毛刺，而 llguidance（~" + rows[4].comp.toFixed(1) + "ms）冷启动优势最明显。";
+    }
+    if(skelPct >= 20){
+      vmsg += "叠加 Jump-Forward 跳过 " + rJmp.skipped + " 个零熵骨架 token 后，总耗时反超无约束基准（" + rJmp.ratio.toFixed(2) + "×）！";
+    }
+    $("eVerdict").textContent = vmsg;
+  }
+
+  ["eVocab", "eBatch", "eTpot", "eLen", "eSkel", "eCold"].forEach(function(id){
+    $(id).addEventListener("input", runLab2);
+    $(id).addEventListener("change", runLab2);
+  });
+  runLab2();
+
+  /* ================== QA 展开/收起 ================== */
+  var ds = document.querySelectorAll("#qa details");
+  $("openAll").addEventListener("click", function(){ ds.forEach(function(d){ d.open = true; }); });
+  $("closeAll").addEventListener("click", function(){ ds.forEach(function(d){ d.open = false; }); });
+})();
+</script>
+</body>
+</html>
